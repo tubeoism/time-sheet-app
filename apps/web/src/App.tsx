@@ -3,7 +3,8 @@ import type { PropsWithChildren } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
-import { useAuth } from './context/AuthContext';
+import Settings from './pages/Settings';
+import { useAuth } from './hooks/useAuth';
 
 function ProtectedRoute({ children }: PropsWithChildren) {
   const { user, isLoading } = useAuth();
@@ -29,6 +30,14 @@ function App() {
         element={
           <ProtectedRoute>
             <Dashboard />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings/security"
+        element={
+          <ProtectedRoute>
+            <Settings />
           </ProtectedRoute>
         }
       />

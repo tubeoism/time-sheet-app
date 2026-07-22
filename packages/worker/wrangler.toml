@@ -6,7 +6,17 @@ compatibility_date = "2024-02-08"
 binding = "DB"
 database_name = "time-sheet-prod"
 database_id = "d4adf8ef-1b6b-4d47-a606-b2623d9ba794"
+migrations_dir = "migrations"
 
-[[kv_namespaces]]
-binding = "CONFIG_KV"
-id = "77c9dc22177845ecad86bc4d170d2e1f"
+[vars]
+# Comma-separated list of origins allowed to call this API with credentials.
+ALLOWED_ORIGINS = "http://localhost:5173"
+
+# JWT_SECRET and TOTP_ENCRYPTION_KEY are secrets, not vars.
+# Set them locally in .dev.vars (gitignored) and in deployed environments via:
+#   wrangler secret put JWT_SECRET
+#   wrangler secret put TOTP_ENCRYPTION_KEY
+
+[env.production.vars]
+# TODO: set ALLOWED_ORIGINS to the real deployed frontend origin(s) before deploying to production.
+ALLOWED_ORIGINS = "http://localhost:5173"
