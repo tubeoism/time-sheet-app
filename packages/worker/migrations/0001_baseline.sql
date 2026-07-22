@@ -1,6 +1,7 @@
--- Database Schema for Time & Attendance System
+-- Baseline: captures the schema as it existed before D1 migrations were introduced.
+-- Uses CREATE TABLE IF NOT EXISTS so this is safe to apply against a DB that
+-- already has these tables from the old hand-run schema.sql.
 
--- 1. Users table
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL UNIQUE,
@@ -11,7 +12,6 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- 2. Shifts configuration
 CREATE TABLE IF NOT EXISTS shifts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS shifts (
     is_active BOOLEAN DEFAULT 1
 );
 
--- 3. Attendance Raw Logs (The immutable swipes)
 CREATE TABLE IF NOT EXISTS attendance_raw_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -33,7 +32,6 @@ CREATE TABLE IF NOT EXISTS attendance_raw_logs (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
--- 4. Attendance Daily Records (Processed data)
 CREATE TABLE IF NOT EXISTS attendance_days (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -52,7 +50,6 @@ CREATE TABLE IF NOT EXISTS attendance_days (
     UNIQUE(user_id, date)
 );
 
--- 5. Leave Requests
 CREATE TABLE IF NOT EXISTS leave_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -66,7 +63,6 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
--- 6. Projects
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     code TEXT NOT NULL UNIQUE,
@@ -75,7 +71,6 @@ CREATE TABLE IF NOT EXISTS projects (
     is_active BOOLEAN DEFAULT 1
 );
 
--- 7. Timesheets (Project hours)
 CREATE TABLE IF NOT EXISTS timesheets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -87,7 +82,6 @@ CREATE TABLE IF NOT EXISTS timesheets (
     FOREIGN KEY (project_id) REFERENCES projects(id)
 );
 
--- 8. Report Periods (Locks)
 CREATE TABLE IF NOT EXISTS report_periods (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL, -- 'January 2025'
@@ -97,7 +91,6 @@ CREATE TABLE IF NOT EXISTS report_periods (
     closed_at TIMESTAMP
 );
 
--- Indexes for performance
 CREATE INDEX IF NOT EXISTS idx_attendance_days_user_date ON attendance_days(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_timesheets_user_date ON timesheets(user_id, date);
 CREATE INDEX IF NOT EXISTS idx_raw_logs_user_date ON attendance_raw_logs(user_id, timestamp);
