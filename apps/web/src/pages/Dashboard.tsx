@@ -1,8 +1,10 @@
 
 
-import { useAuth } from '../context/AuthContext';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
 import AttendanceCard from '../components/AttendanceCard';
 import TimesheetWidget from '../components/TimesheetWidget';
+import LeaveRequestWidget from '../components/LeaveRequestWidget';
 
 export default function Dashboard() {
   const { user, logout } = useAuth();
@@ -17,6 +19,9 @@ export default function Dashboard() {
             </div>
             <div className="flex items-center space-x-4">
               <span className="text-gray-700">Hello, {user?.full_name}</span>
+              <Link to="/settings/security" className="text-sm text-gray-600 hover:text-gray-800 font-medium">
+                Security
+              </Link>
               <button
                 onClick={() => logout()}
                 className="text-sm text-red-600 hover:text-red-800 font-medium"
@@ -32,12 +37,8 @@ export default function Dashboard() {
         <div className="px-4 py-6 sm:px-0">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <AttendanceCard />
-            
-            {/* Timesheet Widget */}
             <TimesheetWidget />
-             <div className="border-4 border-dashed border-gray-200 rounded-lg h-64 flex items-center justify-center text-gray-400">
-               Leave Request Widget
-            </div>
+            <LeaveRequestWidget />
           </div>
         </div>
       </main>

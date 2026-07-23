@@ -1,16 +1,7 @@
-
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import type { User } from '../types/auth';
-
-interface AuthContextType {
-  user: User | null;
-  isLoading: boolean;
-  login: (email: string) => Promise<void>; // Password omitted for MVP/Mock
-  logout: () => Promise<void>;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+import { AuthContext } from './auth-context';
+import type { LoginResponse, MeResponse, TotpEnrollResponse, TotpVerifyResponse, User } from '@time-sheet/shared';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -22,21 +13,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function checkAuth() {
     try {
-      const res = await api.get('/auth/me');
-      if (res.data.authenticated) {
-        setUser(res.data.user);
-      }
-    } catch (err) {
-      // Not authenticated
+      const res = await api.get<MeResponse>('/auth/me');
+      setUser(res.data.authenticated ? res.data.user ?? null : null);
+    } catch {
       setUser(null);
     } finally {
       setIsLoading(false);
     }
   }
 
-  async function login(email: string) {
-    const res = await api.post('/auth/login', { email });
-    setUser(res.data.user);
+  async function login(email: string, password: string): Promise<LoginResponse> {
+    const res = await api.post<LoginResponse>('/auth/login', { email, password });
+    return res.data;
+  }
+
+  async function verifyLoginTotp(code: string): Promise<void> {
+    const res = await api.post<TotpVerifyResponse>('/auth/login/totp', { code });
+    if ('user' in res.data) setUser(res.data.user);
+  }
+
+  async function enrollTotp(): Promise<TotpEnrollResponse> {
+    const res = await api.post<TotpEnrollResponse>('/auth/totp/enroll');
+    return res.data;
+  }
+
+  async function confirmTotpEnrollment(code: string): Promise<void> {
+    const res = await api.post<TotpVerifyResponse>('/auth/totp/verify', { code });
+    if ('user' in res.data) setUser(res.data.user);
+  }
+
+  async function disableTotp(code: string): Promise<void> {
+    await api.post('/auth/totp/disable', { code });
   }
 
   async function logout() {
@@ -45,16 +52,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, login, logout }}>
+    <AuthContext.Provider
+      value={{ user, isLoading, login, verifyLoginTotp, enrollTotp, confirmTotpEnrollment, disableTotp, logout }}
+    >
       {children}
     </AuthContext.Provider>
   );
-}
-
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
 }
