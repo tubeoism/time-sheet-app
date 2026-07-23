@@ -6,15 +6,17 @@
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
     "start": "wrangler dev",
-    "build": "echo 'No build step for worker'"
+    "build": "echo 'No build step for worker'",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20240208.0",
     "@types/cookie": "^0.6.0",
     "typescript": "^5.3.3",
     "wrangler": "^4.54.0"
   },
   "dependencies": {
-    "cookie": "^0.7.2"
+    "@time-sheet/shared": "*",
+    "cookie": "^0.7.2",
+    "otpauth": "^9.3.6"
   }
 }
