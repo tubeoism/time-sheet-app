@@ -8,6 +8,10 @@ database_name = "time-sheet-prod"
 database_id = "d4adf8ef-1b6b-4d47-a606-b2623d9ba794"
 migrations_dir = "migrations"
 
+# 00:30 Asia/Ho_Chi_Minh = 17:30 UTC: closes the previous local day (absent / missing).
+[triggers]
+crons = ["30 17 * * *"]
+
 [vars]
 # Comma-separated list of origins allowed to call this API with credentials.
 ALLOWED_ORIGINS = "http://localhost:5173"
@@ -18,5 +22,16 @@ ALLOWED_ORIGINS = "http://localhost:5173"
 #   wrangler secret put TOTP_ENCRYPTION_KEY
 
 [env.production.vars]
-# TODO: set ALLOWED_ORIGINS to the real deployed frontend origin(s) before deploying to production.
-ALLOWED_ORIGINS = "http://localhost:5173"
+# Fails closed: no browser origin is allowed until the real frontend origin(s) are set here.
+ALLOWED_ORIGINS = ""
+
+# Wrangler does not inherit bindings or triggers into [env.*]; repeat them so
+# `wrangler deploy --env production` keeps the database and the end-of-day cron.
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "time-sheet-prod"
+database_id = "d4adf8ef-1b6b-4d47-a606-b2623d9ba794"
+migrations_dir = "migrations"
+
+[env.production.triggers]
+crons = ["30 17 * * *"]

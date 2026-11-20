@@ -1,68 +1,51 @@
-import type { Router } from '../router';
-import { jsonResponse, jsonError } from '../middleware/json';
-import { requireSession } from '../middleware/auth';
+import { Hono } from 'hono';
+import { attendanceHistoryQuerySchema } from '@time-sheet/shared';
+import type { AttendanceDayRecord } from '@time-sheet/shared';
+import type { AppEnv } from '../types';
+import { requireAuth } from '../middleware/auth';
+import { parseWith } from '../lib/errors';
+import { clientMeta } from '../lib/request-meta';
+import { nowIso, workDateOf } from '../lib/time';
 import * as attendanceRepo from '../db/attendance.repo';
-import { calculateLateMinutes, calculateEarlyMinutes, calculateWorkMinutes } from '../lib/attendance';
+import * as service from '../services/attendance';
 
-function todayDate(): string {
-  return new Date().toISOString().split('T')[0];
+export const attendanceRoutes = new Hono<AppEnv>();
+attendanceRoutes.use('*', requireAuth);
+
+function toRecord(row: attendanceRepo.AttendanceDayRow): AttendanceDayRecord {
+  return {
+    id: row.id, user_id: row.user_id, date: row.date, shift_id: row.shift_id,
+    first_in: row.first_in, last_out: row.last_out, total_work_minutes: row.total_work_minutes,
+    late_minutes: row.late_minutes, early_minutes: row.early_minutes, status: row.status as AttendanceDayRecord['status'],
+  };
 }
 
-export function registerAttendanceRoutes(router: Router): void {
-  router.get('/api/attendance/today', async ({ request, env, corsHeaders }) => {
-    const session = await requireSession(request, env);
-    if (!session) return jsonError('Unauthorized', 401, corsHeaders);
-
-    const record = await attendanceRepo.getAttendanceDay(env, session.sub, todayDate());
-    const shift = await attendanceRepo.getActiveShift(env);
-
-    return jsonResponse({ record, shift }, 200, corsHeaders);
+attendanceRoutes.get('/today', async (c) => {
+  const workDate = workDateOf(nowIso());
+  const row = await attendanceRepo.getAttendanceDay(c.env, c.get('session').sub, workDate);
+  const shift = await attendanceRepo.getActiveShift(c.env);
+  return c.json({
+    record: row ? toRecord(row) : null,
+    shift: shift && {
+      id: shift.id, name: shift.name, start_time: shift.start_time, end_time: shift.end_time,
+      break_duration_minutes: shift.break_duration_minutes, grace_period_minutes: shift.grace_period_minutes,
+    },
+    work_date: workDate,
   });
+});
 
-  router.post('/api/attendance/check-in', async ({ request, env, corsHeaders }) => {
-    const session = await requireSession(request, env);
-    if (!session) return jsonError('Unauthorized', 401, corsHeaders);
+attendanceRoutes.get('/', async (c) => {
+  const q = parseWith(attendanceHistoryQuerySchema, { from: c.req.query('from'), to: c.req.query('to') });
+  const rows = await attendanceRepo.listAttendanceDays(c.env, c.get('session').sub, q.from, q.to);
+  return c.json({ items: rows.map(toRecord) });
+});
 
-    const now = new Date();
-    const date = todayDate();
-    const timestamp = now.toISOString();
+attendanceRoutes.post('/check-in', async (c) => {
+  const result = await service.checkIn(c.env, c.get('session').sub, clientMeta(c));
+  return c.json({ success: true, timestamp: result.timestamp });
+});
 
-    await attendanceRepo.insertRawLog(env, session.sub, 'IN', timestamp);
-
-    const shift = await attendanceRepo.getActiveShift(env);
-    const lateMinutes = shift ? calculateLateMinutes(now, shift) : 0;
-
-    const existing = await attendanceRepo.getAttendanceDay(env, session.sub, date);
-    if (!existing) {
-      // first_in is immutable for the day once set.
-      await attendanceRepo.insertCheckIn(env, session.sub, date, shift?.id, timestamp, lateMinutes);
-    }
-
-    return jsonResponse({ success: true, timestamp }, 200, corsHeaders);
-  });
-
-  router.post('/api/attendance/check-out', async ({ request, env, corsHeaders }) => {
-    const session = await requireSession(request, env);
-    if (!session) return jsonError('Unauthorized', 401, corsHeaders);
-
-    const now = new Date();
-    const date = todayDate();
-    const timestamp = now.toISOString();
-
-    await attendanceRepo.insertRawLog(env, session.sub, 'OUT', timestamp);
-
-    const record = await attendanceRepo.getAttendanceDay(env, session.sub, date);
-    if (!record) {
-      return jsonError('Cannot check out without check in', 400, corsHeaders);
-    }
-
-    const shift = record.shift_id ? await attendanceRepo.getShiftById(env, record.shift_id) : null;
-    const firstIn = new Date(record.first_in as string);
-    const totalWork = shift ? calculateWorkMinutes(firstIn, now, shift) : 0;
-    const earlyMinutes = shift ? calculateEarlyMinutes(now, shift) : 0;
-
-    await attendanceRepo.updateCheckOut(env, record.id, timestamp, totalWork, earlyMinutes);
-
-    return jsonResponse({ success: true, timestamp, totalWork }, 200, corsHeaders);
-  });
-}
+attendanceRoutes.post('/check-out', async (c) => {
+  const result = await service.checkOut(c.env, c.get('session').sub, clientMeta(c));
+  return c.json({ success: true, timestamp: result.timestamp, totalWork: result.totalWork });
+});

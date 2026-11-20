@@ -7,16 +7,25 @@
     "dev": "wrangler dev",
     "start": "wrangler dev",
     "build": "echo 'No build step for worker'",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p scripts/tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "backfill": "esbuild scripts/backfill.ts --bundle --platform=node --format=esm --log-level=warning --outfile=.wrangler/backfill.mjs && node .wrangler/backfill.mjs"
   },
   "devDependencies": {
     "@types/cookie": "^0.6.0",
     "typescript": "^5.3.3",
-    "wrangler": "^4.54.0"
+    "wrangler": "^4.165.0",
+    "vitest": "^4.1.0",
+    "@cloudflare/vitest-plugin": "^1.8.5",
+    "esbuild": "^0.28.0",
+    "@types/node": "^22.0.0"
   },
   "dependencies": {
     "@time-sheet/shared": "*",
     "cookie": "^0.7.2",
-    "otpauth": "^9.3.6"
+    "otpauth": "^9.3.6",
+    "hono": "^4.9.0",
+    "zod": "^4.1.0"
   }
 }
