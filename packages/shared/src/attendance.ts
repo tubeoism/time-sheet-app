@@ -25,6 +25,12 @@ export interface AttendanceDayRecord {
 export interface AttendanceTodayResponse {
   record: AttendanceDayRecord | null;
   shift: Shift | null;
+  /** Local (Asia/Ho_Chi_Minh) calendar date the record belongs to. */
+  work_date: string;
+}
+
+export interface AttendanceHistoryResponse {
+  items: AttendanceDayRecord[];
 }
 
 export interface CheckInResponse {

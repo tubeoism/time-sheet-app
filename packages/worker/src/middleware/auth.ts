@@ -1,10 +1,18 @@
-import type { Env } from '../env';
-import { getSession, type SessionPayload } from '../lib/session';
+import type { MiddlewareHandler } from 'hono';
+import { ApiError } from '../lib/errors';
+import { getSession } from '../lib/session';
+import type { AppEnv } from '../types';
 
-export async function requireSession(request: Request, env: Env): Promise<SessionPayload | null> {
-  return getSession(request, env.JWT_SECRET);
-}
+export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const session = await getSession(c.req.raw, c.env.JWT_SECRET);
+  if (!session) throw new ApiError(401, 'unauthorized', 'Unauthorized');
+  c.set('session', session);
+  await next();
+};
 
-export function requireRole(session: SessionPayload, roles: string[]): boolean {
-  return roles.includes(session.role);
+export function requireRole(...roles: string[]): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (!roles.includes(c.get('session').role)) throw new ApiError(403, 'forbidden', 'Forbidden');
+    await next();
+  };
 }

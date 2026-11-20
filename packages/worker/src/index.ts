@@ -1,43 +1,40 @@
+import { Hono } from 'hono';
+import type { AppEnv } from './types';
 import type { Env } from './env';
-import { Router } from './router';
-import { buildCorsHeaders } from './middleware/cors';
-import { registerAuthRoutes } from './routes/auth.routes';
-import { registerAttendanceRoutes } from './routes/attendance.routes';
-import { registerProjectsRoutes } from './routes/projects.routes';
-import { registerTimesheetsRoutes } from './routes/timesheets.routes';
-import { registerLeaveRoutes } from './routes/leave.routes';
+import { requestId } from './middleware/request-id';
+import { corsMiddleware } from './middleware/cors';
+import { onError, onNotFound } from './middleware/error-handler';
+import { authRoutes, adminAuthRoutes } from './routes/auth.routes';
+import { attendanceRoutes } from './routes/attendance.routes';
+import { projectsRoutes } from './routes/projects.routes';
+import { timesheetsRoutes } from './routes/timesheets.routes';
+import { leaveRoutes } from './routes/leave.routes';
+import { adminRoutes } from './routes/admin.routes';
+import { healthRoutes } from './routes/health.routes';
+import { closePreviousDay } from './jobs/close-day';
 
 export type { Env };
 
-const router = new Router();
-registerAuthRoutes(router);
-registerAttendanceRoutes(router);
-registerProjectsRoutes(router);
-registerTimesheetsRoutes(router);
-registerLeaveRoutes(router);
+export const app = new Hono<AppEnv>();
+app.use('*', requestId);
+app.use('*', corsMiddleware);
+app.onError(onError);
+app.notFound(onNotFound);
+
+app.route('/api/health', healthRoutes);
+app.route('/api/auth', authRoutes);
+app.route('/api/attendance', attendanceRoutes);
+app.route('/api/projects', projectsRoutes);
+app.route('/api/timesheets', timesheetsRoutes);
+app.route('/api/leave-requests', leaveRoutes);
+app.route('/api/admin', adminAuthRoutes);
+app.route('/api/admin', adminRoutes);
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-    const corsHeaders = buildCorsHeaders(request, env);
-
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { headers: corsHeaders });
-    }
-
-    const match = router.match(request.method, url.pathname);
-    if (!match) {
-      return new Response('Not Found', { status: 404, headers: corsHeaders });
-    }
-
-    try {
-      return await match.handler({ request, env, ctx, corsHeaders, params: match.params, url });
-    } catch (e) {
-      const message = e instanceof Error ? e.message : 'Internal Server Error';
-      return new Response(JSON.stringify({ error: message }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+  fetch: app.fetch,
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      closePreviousDay(env, controller.scheduledTime).then((r) => console.log(JSON.stringify({ level: 'info', job: 'close-day', ...r })))
+    );
   },
 };

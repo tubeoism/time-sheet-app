@@ -1,13 +1,16 @@
-import type { Env } from '../env';
-import type { Router } from '../router';
-import { jsonResponse, jsonError } from '../middleware/json';
-import { requireSession, requireRole } from '../middleware/auth';
+import { Hono } from 'hono';
+import { loginRequestSchema, totpVerifyRequestSchema } from '@time-sheet/shared';
+import type { AppEnv } from '../types';
+import { requireAuth, requireRole } from '../middleware/auth';
+import { ApiError, parseJsonBody } from '../lib/errors';
 import * as usersRepo from '../db/users.repo';
+import * as auditRepo from '../db/audit.repo';
 import { verifyPassword } from '../lib/password';
 import { generateTotpSecret, buildOtpAuthUri, verifyTotpCode } from '../lib/totp';
 import { encryptSecret, decryptSecret } from '../lib/crypto';
 import {
   createSession,
+  getSession,
   setSessionCookie,
   clearSessionCookie,
   createPendingTotpToken,
@@ -15,7 +18,7 @@ import {
   setPendingCookie,
   clearPendingCookie,
 } from '../lib/session';
-import type { LoginRequest, TotpVerifyRequest } from '@time-sheet/shared';
+import { clientMeta } from '../lib/request-meta';
 
 interface TotpActor {
   userId: number;
@@ -23,178 +26,173 @@ interface TotpActor {
   viaPendingEnroll: boolean;
 }
 
-async function resolveTotpActor(request: Request, env: Env): Promise<TotpActor | null> {
-  const session = await requireSession(request, env);
+export const authRoutes = new Hono<AppEnv>();
+
+async function resolveTotpActor(request: Request, secret: string): Promise<TotpActor | null> {
+  const session = await getSession(request, secret);
   if (session) return { userId: session.sub, viaPendingEnroll: false };
 
-  const pending = await getPendingTotpToken(request, env.JWT_SECRET);
+  const pending = await getPendingTotpToken(request, secret);
   if (pending && pending.purpose === 'totp_enroll') {
     return { userId: pending.sub, viaPendingEnroll: true };
   }
   return null;
 }
 
-export function registerAuthRoutes(router: Router): void {
-  router.post('/api/auth/login', async ({ request, env, corsHeaders }) => {
-    const body = (await request.json().catch(() => null)) as LoginRequest | null;
-    if (!body?.email || !body?.password) {
-      return jsonError('Email and password required', 400, corsHeaders);
-    }
+authRoutes.post('/login', async (c) => {
+  const body = await parseJsonBody(c, loginRequestSchema);
+  const meta = clientMeta(c);
+  const audit = (action: string, actorId: number | null, entityId?: number, reason?: string) =>
+    auditRepo.write(c.env, {
+      actorId, action, entity: 'auth', entityId, after: reason ? { reason } : undefined,
+      channel: meta.channel, ip: meta.ip, requestId: meta.requestId,
+    });
 
-    const user = await usersRepo.findByEmail(env, body.email);
-    if (!user || !user.password_hash) {
-      return jsonError('Invalid email or password', 401, corsHeaders);
-    }
+  const user = await usersRepo.findByEmail(c.env, body.email);
+  if (!user || !user.password_hash) {
+    await audit('login_failed', null, undefined, 'unknown_user');
+    throw new ApiError(401, 'invalid_credentials', 'Invalid email or password');
+  }
 
-    const valid = await verifyPassword(body.password, user.password_hash);
-    if (!valid) {
-      return jsonError('Invalid email or password', 401, corsHeaders);
-    }
+  const valid = await verifyPassword(body.password, user.password_hash);
+  if (!valid) {
+    await audit('login_failed', user.id, user.id, 'bad_password');
+    throw new ApiError(401, 'invalid_credentials', 'Invalid email or password');
+  }
 
-    if (user.totp_enabled) {
-      const pendingToken = await createPendingTotpToken(user.id, 'totp_verify', env.JWT_SECRET);
-      const headers = new Headers(corsHeaders);
-      headers.set('Set-Cookie', setPendingCookie(pendingToken));
-      return jsonResponse({ status: 'totp_required' }, 200, headers);
-    }
+  if (user.totp_enabled) {
+    const pendingToken = await createPendingTotpToken(user.id, 'totp_verify', c.env.JWT_SECRET);
+    c.header('Set-Cookie', setPendingCookie(pendingToken), { append: true });
+    return c.json({ status: 'totp_required' as const });
+  }
 
-    // TOTP is mandatory for every account: not-yet-enrolled users must set it
-    // up right now before getting a full session.
-    const pendingToken = await createPendingTotpToken(user.id, 'totp_enroll', env.JWT_SECRET);
-    const headers = new Headers(corsHeaders);
-    headers.set('Set-Cookie', setPendingCookie(pendingToken));
-    return jsonResponse({ status: 'totp_enrollment_required' }, 200, headers);
+  // TOTP is mandatory for every account: not-yet-enrolled users must set it
+  // up right now before getting a full session.
+  const pendingToken = await createPendingTotpToken(user.id, 'totp_enroll', c.env.JWT_SECRET);
+  c.header('Set-Cookie', setPendingCookie(pendingToken), { append: true });
+  return c.json({ status: 'totp_enrollment_required' as const });
+});
+
+authRoutes.post('/login/totp', async (c) => {
+  const pending = await getPendingTotpToken(c.req.raw, c.env.JWT_SECRET);
+  if (!pending || pending.purpose !== 'totp_verify') {
+    throw new ApiError(401, 'login_expired', 'Login session expired, please log in again');
+  }
+
+  const body = await parseJsonBody(c, totpVerifyRequestSchema);
+  const meta = clientMeta(c);
+
+  const user = await usersRepo.findById(c.env, pending.sub);
+  if (!user || !user.totp_secret || !user.totp_enabled) {
+    throw new ApiError(400, 'totp_not_set_up', 'TOTP not set up for this account');
+  }
+
+  const secret = await decryptSecret(user.totp_secret, c.env.TOTP_ENCRYPTION_KEY);
+  if (!verifyTotpCode(secret, body.code)) {
+    await auditRepo.write(c.env, { actorId: user.id, action: 'login_failed', entity: 'auth', entityId: user.id, after: { reason: 'bad_totp' }, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
+    throw new ApiError(401, 'invalid_code', 'Invalid code');
+  }
+
+  const sessionToken = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
+  c.header('Set-Cookie', setSessionCookie(sessionToken), { append: true });
+  c.header('Set-Cookie', clearPendingCookie(), { append: true });
+  await auditRepo.write(c.env, { actorId: user.id, action: 'login', entity: 'auth', entityId: user.id, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
+  return c.json({ user: usersRepo.toPublicUser(user) });
+});
+
+authRoutes.get('/me', async (c) => {
+  const session = await getSession(c.req.raw, c.env.JWT_SECRET);
+  if (!session) return c.json({ authenticated: false }, 401);
+
+  const user = await usersRepo.findById(c.env, session.sub);
+  if (!user) return c.json({ authenticated: false }, 401);
+
+  return c.json({ authenticated: true, user: usersRepo.toPublicUser(user) });
+});
+
+authRoutes.post('/logout', async (c) => {
+  c.header('Set-Cookie', clearSessionCookie(), { append: true });
+  c.header('Set-Cookie', clearPendingCookie(), { append: true });
+  return c.json({ success: true });
+});
+
+// Enroll/verify accept EITHER a full session (voluntary re-enroll from
+// Settings) OR a pending_2fa cookie with purpose totp_enroll (mandatory
+// first-time setup mid-login) — see resolveTotpActor.
+authRoutes.post('/totp/enroll', async (c) => {
+  const actor = await resolveTotpActor(c.req.raw, c.env.JWT_SECRET);
+  if (!actor) throw new ApiError(401, 'unauthorized', 'Unauthorized');
+
+  const user = await usersRepo.findById(c.env, actor.userId);
+  if (!user) throw new ApiError(404, 'not_found', 'User not found');
+
+  const secret = generateTotpSecret();
+  const encrypted = await encryptSecret(secret, c.env.TOTP_ENCRYPTION_KEY);
+  await usersRepo.updateTotpSecret(c.env, user.id, encrypted);
+
+  return c.json({ secret, otpauthUri: buildOtpAuthUri(secret, user.email) });
+});
+
+authRoutes.post('/totp/verify', async (c) => {
+  const actor = await resolveTotpActor(c.req.raw, c.env.JWT_SECRET);
+  if (!actor) throw new ApiError(401, 'unauthorized', 'Unauthorized');
+
+  const body = await parseJsonBody(c, totpVerifyRequestSchema);
+  const meta = clientMeta(c);
+
+  const user = await usersRepo.findById(c.env, actor.userId);
+  if (!user || !user.totp_secret) throw new ApiError(400, 'no_pending_enrollment', 'No pending TOTP enrollment');
+
+  const secret = await decryptSecret(user.totp_secret, c.env.TOTP_ENCRYPTION_KEY);
+  if (!verifyTotpCode(secret, body.code)) throw new ApiError(401, 'invalid_code', 'Invalid code');
+
+  await usersRepo.setTotpEnabled(c.env, user.id, true);
+  await auditRepo.write(c.env, { actorId: user.id, action: 'totp_enabled', entity: 'user', entityId: user.id, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
+
+  if (actor.viaPendingEnroll) {
+    const sessionToken = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
+    c.header('Set-Cookie', setSessionCookie(sessionToken), { append: true });
+    c.header('Set-Cookie', clearPendingCookie(), { append: true });
+    return c.json({ user: usersRepo.toPublicUser(user) });
+  }
+
+  return c.json({ success: true });
+});
+
+authRoutes.post('/totp/disable', requireAuth, async (c) => {
+  const session = c.get('session');
+  const body = await parseJsonBody(c, totpVerifyRequestSchema);
+  const meta = clientMeta(c);
+
+  const user = await usersRepo.findById(c.env, session.sub);
+  if (!user || !user.totp_secret || !user.totp_enabled) throw new ApiError(400, 'totp_not_enabled', 'TOTP is not enabled');
+
+  const secret = await decryptSecret(user.totp_secret, c.env.TOTP_ENCRYPTION_KEY);
+  if (!verifyTotpCode(secret, body.code)) throw new ApiError(401, 'invalid_code', 'Invalid code');
+
+  // TOTP is mandatory app-wide, so disabling just clears it — the user will
+  // be forced through enrollment again on their next login.
+  await usersRepo.clearTotp(c.env, user.id);
+  await auditRepo.write(c.env, { actorId: user.id, action: 'totp_disabled', entity: 'user', entityId: user.id, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
+  return c.json({ success: true });
+});
+
+// Admin escape hatch for a user who lost their authenticator device.
+// Resets TOTP so the user re-enrolls (forced) on their next login.
+export const adminAuthRoutes = new Hono<AppEnv>();
+
+adminAuthRoutes.post('/users/:id/totp/disable', requireAuth, requireRole('admin'), async (c) => {
+  const userId = Number(c.req.param('id'));
+  if (!Number.isInteger(userId) || userId <= 0) throw new ApiError(400, 'validation_error', 'Invalid user id');
+
+  const user = await usersRepo.findById(c.env, userId);
+  if (!user) throw new ApiError(404, 'not_found', 'User not found');
+
+  const meta = clientMeta(c);
+  await usersRepo.clearTotp(c.env, user.id);
+  await auditRepo.write(c.env, {
+    actorId: c.get('session').sub, action: 'totp_reset_by_admin', entity: 'user', entityId: user.id,
+    channel: meta.channel, ip: meta.ip, requestId: meta.requestId,
   });
-
-  router.post('/api/auth/login/totp', async ({ request, env, corsHeaders }) => {
-    const pending = await getPendingTotpToken(request, env.JWT_SECRET);
-    if (!pending || pending.purpose !== 'totp_verify') {
-      return jsonError('Login session expired, please log in again', 401, corsHeaders);
-    }
-
-    const body = (await request.json().catch(() => null)) as TotpVerifyRequest | null;
-    if (!body?.code) return jsonError('Code required', 400, corsHeaders);
-
-    const user = await usersRepo.findById(env, pending.sub);
-    if (!user || !user.totp_secret || !user.totp_enabled) {
-      return jsonError('TOTP not set up for this account', 400, corsHeaders);
-    }
-
-    const secret = await decryptSecret(user.totp_secret, env.TOTP_ENCRYPTION_KEY);
-    if (!verifyTotpCode(secret, body.code)) {
-      return jsonError('Invalid code', 401, corsHeaders);
-    }
-
-    const sessionToken = await createSession(user.id, user.email, user.role, env.JWT_SECRET);
-    const headers = new Headers(corsHeaders);
-    headers.append('Set-Cookie', setSessionCookie(sessionToken));
-    headers.append('Set-Cookie', clearPendingCookie());
-    return jsonResponse({ user: usersRepo.toPublicUser(user) }, 200, headers);
-  });
-
-  router.get('/api/auth/me', async ({ request, env, corsHeaders }) => {
-    const session = await requireSession(request, env);
-    if (!session) return jsonResponse({ authenticated: false }, 401, corsHeaders);
-
-    const user = await usersRepo.findById(env, session.sub);
-    if (!user) return jsonResponse({ authenticated: false }, 401, corsHeaders);
-
-    return jsonResponse({ authenticated: true, user: usersRepo.toPublicUser(user) }, 200, corsHeaders);
-  });
-
-  router.post('/api/auth/logout', async ({ corsHeaders }) => {
-    const headers = new Headers(corsHeaders);
-    headers.append('Set-Cookie', clearSessionCookie());
-    headers.append('Set-Cookie', clearPendingCookie());
-    return jsonResponse({ success: true }, 200, headers);
-  });
-
-  // Enroll/verify accept EITHER a full session (voluntary re-enroll from
-  // Settings) OR a pending_2fa cookie with purpose totp_enroll (mandatory
-  // first-time setup mid-login) — see resolveTotpActor.
-  router.post('/api/auth/totp/enroll', async ({ request, env, corsHeaders }) => {
-    const actor = await resolveTotpActor(request, env);
-    if (!actor) return jsonError('Unauthorized', 401, corsHeaders);
-
-    const user = await usersRepo.findById(env, actor.userId);
-    if (!user) return jsonError('User not found', 404, corsHeaders);
-
-    const secret = generateTotpSecret();
-    const encrypted = await encryptSecret(secret, env.TOTP_ENCRYPTION_KEY);
-    await usersRepo.updateTotpSecret(env, user.id, encrypted);
-
-    const otpauthUri = buildOtpAuthUri(secret, user.email);
-    return jsonResponse({ secret, otpauthUri }, 200, corsHeaders);
-  });
-
-  router.post('/api/auth/totp/verify', async ({ request, env, corsHeaders }) => {
-    const actor = await resolveTotpActor(request, env);
-    if (!actor) return jsonError('Unauthorized', 401, corsHeaders);
-
-    const body = (await request.json().catch(() => null)) as TotpVerifyRequest | null;
-    if (!body?.code) return jsonError('Code required', 400, corsHeaders);
-
-    const user = await usersRepo.findById(env, actor.userId);
-    if (!user || !user.totp_secret) {
-      return jsonError('No pending TOTP enrollment', 400, corsHeaders);
-    }
-
-    const secret = await decryptSecret(user.totp_secret, env.TOTP_ENCRYPTION_KEY);
-    if (!verifyTotpCode(secret, body.code)) {
-      return jsonError('Invalid code', 401, corsHeaders);
-    }
-
-    await usersRepo.setTotpEnabled(env, user.id, true);
-
-    if (actor.viaPendingEnroll) {
-      const sessionToken = await createSession(user.id, user.email, user.role, env.JWT_SECRET);
-      const headers = new Headers(corsHeaders);
-      headers.append('Set-Cookie', setSessionCookie(sessionToken));
-      headers.append('Set-Cookie', clearPendingCookie());
-      return jsonResponse({ user: usersRepo.toPublicUser(user) }, 200, headers);
-    }
-
-    return jsonResponse({ success: true }, 200, corsHeaders);
-  });
-
-  router.post('/api/auth/totp/disable', async ({ request, env, corsHeaders }) => {
-    const session = await requireSession(request, env);
-    if (!session) return jsonError('Unauthorized', 401, corsHeaders);
-
-    const body = (await request.json().catch(() => null)) as TotpVerifyRequest | null;
-    if (!body?.code) return jsonError('Code required', 400, corsHeaders);
-
-    const user = await usersRepo.findById(env, session.sub);
-    if (!user || !user.totp_secret || !user.totp_enabled) {
-      return jsonError('TOTP is not enabled', 400, corsHeaders);
-    }
-
-    const secret = await decryptSecret(user.totp_secret, env.TOTP_ENCRYPTION_KEY);
-    if (!verifyTotpCode(secret, body.code)) {
-      return jsonError('Invalid code', 401, corsHeaders);
-    }
-
-    // TOTP is mandatory app-wide, so disabling just clears it — the user will
-    // be forced through enrollment again on their next login.
-    await usersRepo.clearTotp(env, user.id);
-    return jsonResponse({ success: true }, 200, corsHeaders);
-  });
-
-  // Admin escape hatch for a user who lost their authenticator device.
-  // Resets TOTP so the user re-enrolls (forced) on their next login.
-  router.post('/api/admin/users/:id/totp/disable', async ({ request, env, corsHeaders, params }) => {
-    const session = await requireSession(request, env);
-    if (!session || !requireRole(session, ['admin'])) {
-      return jsonError('Forbidden', 403, corsHeaders);
-    }
-
-    const userId = Number(params.id);
-    if (!Number.isInteger(userId)) return jsonError('Invalid user id', 400, corsHeaders);
-
-    const user = await usersRepo.findById(env, userId);
-    if (!user) return jsonError('User not found', 404, corsHeaders);
-
-    await usersRepo.clearTotp(env, user.id);
-    return jsonResponse({ success: true }, 200, corsHeaders);
-  });
-}
+  return c.json({ success: true });
+});
