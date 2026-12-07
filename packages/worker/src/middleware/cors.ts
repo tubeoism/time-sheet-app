@@ -1,19 +1,16 @@
-import type { Env } from '../env';
+import { cors } from 'hono/cors';
+import type { MiddlewareHandler } from 'hono';
+import type { AppEnv } from '../types';
 
-export function buildCorsHeaders(request: Request, env: Env): Record<string, string> {
-  const origin = request.headers.get('Origin');
-  const allowedOrigins = env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
-
-  const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Cookie',
-    'Access-Control-Allow-Credentials': 'true',
-    Vary: 'Origin',
-  };
-
-  if (origin && allowedOrigins.includes(origin)) {
-    headers['Access-Control-Allow-Origin'] = origin;
-  }
-
-  return headers;
-}
+/** Allowed origins come from env.ALLOWED_ORIGINS (comma separated); empty = none (fail closed). */
+export const corsMiddleware: MiddlewareHandler<AppEnv> = (c, next) =>
+  cors({
+    origin: (origin) => {
+      const allowed = c.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
+      return allowed.includes(origin) ? origin : null;
+    },
+    credentials: true,
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type'],
+    exposeHeaders: ['X-Request-Id'],
+  })(c, next);
