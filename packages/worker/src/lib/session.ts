@@ -3,8 +3,22 @@ import { signJwt, verifyJwt } from './jwt';
 
 const SESSION_COOKIE = 'auth_token';
 const PENDING_COOKIE = 'pending_2fa';
+const REAUTH_COOKIE = 'reauth';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const PRIVILEGED_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours for admin and HR
 const PENDING_TTL_SECONDS = 60 * 5; // 5 minutes
+export const REAUTH_TTL_SECONDS = 60 * 10; // 10 minutes
+
+/** Admin and HR sessions are short: they can change roles, balances and policy. */
+export function sessionTtlSeconds(role: string): number {
+  return role === 'admin' || role === 'hr' ? PRIVILEGED_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+}
+
+export interface ReauthPayload extends Record<string, unknown> {
+  sub: number;
+  purpose: 'reauth';
+  exp: number;
+}
 
 export interface SessionPayload extends Record<string, unknown> {
   sub: number;
@@ -32,7 +46,7 @@ export async function createSession(userId: number, email: string, role: string,
     email,
     role,
     purpose: 'session',
-    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+    exp: Math.floor(Date.now() / 1000) + sessionTtlSeconds(role),
   };
   return signJwt(payload, secret);
 }
@@ -45,14 +59,36 @@ export async function getSession(request: Request, secret: string): Promise<Sess
   return payload;
 }
 
-export function setSessionCookie(token: string): string {
+export function setSessionCookie(token: string, role: string): string {
   return serialize(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: true,
     sameSite: 'lax',
     path: '/',
-    maxAge: SESSION_TTL_SECONDS,
+    maxAge: sessionTtlSeconds(role),
   });
+}
+
+/** Proof of a fresh second check (email code or TOTP) for sensitive actions. */
+export async function createReauthToken(userId: number, secret: string): Promise<string> {
+  const payload: ReauthPayload = { sub: userId, purpose: 'reauth', exp: Math.floor(Date.now() / 1000) + REAUTH_TTL_SECONDS };
+  return signJwt(payload, secret);
+}
+
+export async function getReauth(request: Request, secret: string): Promise<ReauthPayload | null> {
+  const token = readCookie(request, REAUTH_COOKIE);
+  if (!token) return null;
+  const payload = await verifyJwt<ReauthPayload>(token, secret);
+  if (!payload || payload.purpose !== 'reauth') return null;
+  return payload;
+}
+
+export function setReauthCookie(token: string): string {
+  return serialize(REAUTH_COOKIE, token, { httpOnly: true, secure: true, sameSite: 'strict', path: '/api', maxAge: REAUTH_TTL_SECONDS });
+}
+
+export function clearReauthCookie(): string {
+  return serialize(REAUTH_COOKIE, '', { httpOnly: true, secure: true, sameSite: 'strict', path: '/api', maxAge: 0 });
 }
 
 export function clearSessionCookie(): string {

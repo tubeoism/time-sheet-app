@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { AuthContext } from './auth-context';
-import type { LoginResponse, MeResponse, TotpEnrollResponse, TotpVerifyResponse, User } from '@time-sheet/shared';
+import type { LoginResponse, MeResponse, OtpVerifyResponse, TotpEnrollResponse, TotpVerifyResponse, User } from '@time-sheet/shared';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -24,6 +24,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function login(email: string, password: string): Promise<LoginResponse> {
     const res = await api.post<LoginResponse>('/auth/login', { email, password });
+    return res.data;
+  }
+
+  async function requestEmailCode(email: string): Promise<void> {
+    await api.post('/auth/otp/request', { email });
+  }
+
+  async function verifyEmailCode(email: string, code: string): Promise<OtpVerifyResponse> {
+    const res = await api.post<OtpVerifyResponse>('/auth/otp/verify', { email, code });
+    if ('user' in res.data) setUser(res.data.user);
     return res.data;
   }
 
@@ -53,7 +63,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, isLoading, login, verifyLoginTotp, enrollTotp, confirmTotpEnrollment, disableTotp, logout }}
+      value={{ user, isLoading, login, requestEmailCode, verifyEmailCode, verifyLoginTotp, enrollTotp, confirmTotpEnrollment, disableTotp, logout }}
     >
       {children}
     </AuthContext.Provider>

@@ -8,10 +8,15 @@ import { authRoutes, adminAuthRoutes } from './routes/auth.routes';
 import { attendanceRoutes } from './routes/attendance.routes';
 import { projectsRoutes } from './routes/projects.routes';
 import { timesheetsRoutes } from './routes/timesheets.routes';
-import { leaveRoutes } from './routes/leave.routes';
+import { requestsRoutes } from './routes/requests.routes';
+import { staffRoutes } from './routes/staff.routes';
 import { adminRoutes } from './routes/admin.routes';
 import { healthRoutes } from './routes/health.routes';
 import { closePreviousDay } from './jobs/close-day';
+import { sendApprovalReminders } from './jobs/reminders';
+
+/** 08:30 Asia/Ho_Chi_Minh. Keep in sync with wrangler.toml. */
+export const REMINDER_CRON = '30 1 * * *';
 
 export type { Env };
 
@@ -26,13 +31,20 @@ app.route('/api/auth', authRoutes);
 app.route('/api/attendance', attendanceRoutes);
 app.route('/api/projects', projectsRoutes);
 app.route('/api/timesheets', timesheetsRoutes);
-app.route('/api/leave-requests', leaveRoutes);
+app.route('/api/requests', requestsRoutes);
 app.route('/api/admin', adminAuthRoutes);
 app.route('/api/admin', adminRoutes);
+app.route('/api/admin', staffRoutes);
 
 export default {
   fetch: app.fetch,
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (controller.cron === REMINDER_CRON) {
+      ctx.waitUntil(
+        sendApprovalReminders(env, controller.scheduledTime).then((r) => console.log(JSON.stringify({ level: 'info', job: 'reminders', ...r })))
+      );
+      return;
+    }
     ctx.waitUntil(
       closePreviousDay(env, controller.scheduledTime).then((r) => console.log(JSON.stringify({ level: 'info', job: 'close-day', ...r })))
     );
