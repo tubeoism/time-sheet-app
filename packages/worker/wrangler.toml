@@ -22,8 +22,14 @@ ALLOWED_ORIGINS = "http://localhost:5173"
 #   wrangler secret put TOTP_ENCRYPTION_KEY
 
 [env.production.vars]
-# Fails closed: no browser origin is allowed until the real frontend origin(s) are set here.
-ALLOWED_ORIGINS = ""
+# The web app is served from the same origin (Pages on ts.fc.io.vn, this Worker on
+# ts.fc.io.vn/api/*), so CORS is not needed in practice; listed explicitly anyway.
+ALLOWED_ORIGINS = "https://ts.fc.io.vn"
+
+# Same hostname as the web app so the SameSite=Lax session cookie stays first-party.
+[[env.production.routes]]
+pattern = "ts.fc.io.vn/api/*"
+zone_name = "fc.io.vn"
 
 # Wrangler does not inherit bindings or triggers into [env.*]; repeat them so
 # `wrangler deploy --env production` keeps the database and the end-of-day cron.
