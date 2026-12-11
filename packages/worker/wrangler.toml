@@ -5,7 +5,7 @@ compatibility_date = "2024-02-08"
 [[d1_databases]]
 binding = "DB"
 database_name = "time-sheet-prod"
-database_id = "d4adf8ef-1b6b-4d47-a606-b2623d9ba794"
+database_id = "ee8e78a0-eeb2-4ca2-bc72-4e1024af3e5e"
 migrations_dir = "migrations"
 
 # 00:30 Asia/Ho_Chi_Minh = 17:30 UTC: closes the previous local day (absent / missing).
@@ -36,7 +36,7 @@ zone_name = "fc.io.vn"
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "time-sheet-prod"
-database_id = "d4adf8ef-1b6b-4d47-a606-b2623d9ba794"
+database_id = "ee8e78a0-eeb2-4ca2-bc72-4e1024af3e5e"
 migrations_dir = "migrations"
 
 [env.production.triggers]
