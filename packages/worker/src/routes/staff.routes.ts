@@ -20,10 +20,11 @@ import * as auditRepo from '../db/audit.repo';
 import * as policyRepo from '../db/policy.repo';
 import * as ledgerRepo from '../db/ledger.repo';
 import { wouldCreateManagerCycle } from '../domain/requests';
-import { balanceSummary } from '../services/balance';
+import { balanceSummary, leaveOverview } from '../services/balance';
 
-// Separation of duties: admin and HR manage the staff list; only admin changes
-// roles and leave policy; only HR enters or adjusts leave balances. Role,
+// Separation of duties: admin and HR manage the staff list; Directors may read
+// it but not change it; only admin changes roles and leave policy; only HR
+// enters or adjusts leave balances. Role,
 // policy and balance changes need a fresh confirmation (requireReauth).
 export const staffRoutes = new Hono<AppEnv>();
 staffRoutes.use('*', requireAuth);
@@ -64,7 +65,13 @@ async function checkDepartment(c: Context<AppEnv>, deptId: number | null | undef
   if (!d) throw new ApiError(400, 'validation_error', 'dept_id: no department with this id');
 }
 
-staffRoutes.get('/users', requireRole('admin', 'hr'), async (c) => c.json((await usersRepo.listAll(c.env)).map(usersRepo.toStaffUser)));
+const VIEW = ['admin', 'hr', 'director'];
+
+staffRoutes.get('/users', requireRole(...VIEW), async (c) => {
+  const users = await usersRepo.listAll(c.env);
+  const leave = await leaveOverview(c.env, users);
+  return c.json(users.map((u) => ({ ...usersRepo.toStaffUser(u), leave: leave.get(u.id) })));
+});
 
 staffRoutes.post('/users', requireRole('admin', 'hr'), async (c) => {
   const body = await parseJsonBody(c, createUserSchema);
@@ -125,7 +132,7 @@ staffRoutes.patch('/users/:id', requireRole('admin', 'hr'), async (c) => {
   return c.json(usersRepo.toStaffUser((await usersRepo.findById(c.env, id))!));
 });
 
-staffRoutes.get('/departments', requireRole('admin', 'hr'), async (c) => {
+staffRoutes.get('/departments', requireRole(...VIEW), async (c) => {
   const { results } = await c.env.DB.prepare('SELECT id, name, code FROM departments ORDER BY name').all<Department>();
   return c.json(results);
 });
@@ -138,7 +145,7 @@ staffRoutes.post('/departments', requireRole('admin', 'hr'), async (c) => {
   return c.json({ id, name: body.name, code: body.code || null }, 201);
 });
 
-staffRoutes.get('/holidays', requireRole('admin', 'hr'), async (c) => c.json(await policyRepo.listHolidays(c.env)));
+staffRoutes.get('/holidays', requireRole(...VIEW), async (c) => c.json(await policyRepo.listHolidays(c.env)));
 
 staffRoutes.post('/holidays', requireRole('admin', 'hr'), async (c) => {
   const body = await parseJsonBody(c, holidaySchema);
@@ -160,7 +167,7 @@ staffRoutes.delete('/holidays/:date', requireRole('admin', 'hr'), async (c) => {
   return c.json({ success: true });
 });
 
-staffRoutes.get('/leave-policies', requireRole('admin', 'hr'), async (c) => c.json(await policyRepo.listPolicies(c.env)));
+staffRoutes.get('/leave-policies', requireRole(...VIEW), async (c) => c.json(await policyRepo.listPolicies(c.env)));
 
 // A new version, never an edit of the old one; applies from the first
 // 1 January on or after effective_from.
@@ -174,7 +181,7 @@ staffRoutes.post('/leave-policies', requireRole('admin'), requireReauth, async (
   return c.json(await policyRepo.listPolicies(c.env), 201);
 });
 
-staffRoutes.get('/users/:id/balance', requireRole('admin', 'hr'), async (c) => {
+staffRoutes.get('/users/:id/balance', requireRole(...VIEW), async (c) => {
   const id = idParam(c.req.param('id'));
   const [summary, entries] = await Promise.all([balanceSummary(c.env, id), ledgerRepo.listForUser(c.env, id, 'annual_leave')]);
   return c.json({ ...summary, entries });

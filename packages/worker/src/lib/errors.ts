@@ -5,7 +5,9 @@ export class ApiError extends Error {
   constructor(
     public readonly status: 400 | 401 | 403 | 404 | 409 | 422 | 429,
     public readonly code: string,
-    message: string
+    message: string,
+    /** Row-level problems, e.g. for a CSV import. */
+    public readonly errors?: { line: number; message: string }[]
   ) {
     super(message);
   }

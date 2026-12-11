@@ -11,6 +11,8 @@ import { timesheetsRoutes } from './routes/timesheets.routes';
 import { requestsRoutes } from './routes/requests.routes';
 import { staffRoutes } from './routes/staff.routes';
 import { adminRoutes } from './routes/admin.routes';
+import { catalogRoutes } from './routes/catalog.routes';
+import { importRoutes } from './routes/import.routes';
 import { healthRoutes } from './routes/health.routes';
 import { closePreviousDay } from './jobs/close-day';
 import { sendApprovalReminders } from './jobs/reminders';
@@ -35,6 +37,8 @@ app.route('/api/requests', requestsRoutes);
 app.route('/api/admin', adminAuthRoutes);
 app.route('/api/admin', adminRoutes);
 app.route('/api/admin', staffRoutes);
+app.route('/api/admin', catalogRoutes);
+app.route('/api/admin', importRoutes);
 
 export default {
   fetch: app.fetch,
