@@ -1,5 +1,5 @@
 import { env, exports } from 'cloudflare:workers';
-import { createSession } from '../src/lib/session';
+import { createReauthToken, createSession } from '../src/lib/session';
 import { hashPassword } from '../src/lib/password';
 import type { Env } from '../src/env';
 
@@ -16,17 +16,24 @@ export async function seedShift(overrides: Partial<{ start: string; end: string;
 }
 
 export async function seedUser(
-  opts: { role?: string; email?: string; status?: string; password?: string; createdAt?: string } = {}
+  opts: { role?: string; email?: string; status?: string; password?: string; createdAt?: string; managerId?: number | null; hireDate?: string | null; name?: string } = {}
 ): Promise<number> {
   const email = opts.email ?? `user${Math.random().toString(36).slice(2)}@example.com`;
   const hash = opts.password ? await hashPassword(opts.password) : null;
   const r = await testEnv.DB.prepare(
-    `INSERT INTO users (email, full_name, role, status, password_hash, created_at) VALUES (?, 'Test User', ?, ?, ?, ?)`
+    `INSERT INTO users (email, full_name, role, status, password_hash, created_at, manager_id, hire_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(email, opts.role ?? 'employee', opts.status ?? 'active', hash, opts.createdAt ?? '2020-01-01 00:00:00')
+    .bind(email, opts.name ?? 'Test User', opts.role ?? 'employee', opts.status ?? 'active', hash, opts.createdAt ?? '2020-01-01 00:00:00', opts.managerId ?? null, opts.hireDate ?? null)
     .run();
   return Number(r.meta.last_row_id);
 }
+
+/** A fresh second-check cookie, as POST /api/auth/reauth/verify would set. */
+export async function reauthCookieFor(userId: number): Promise<string> {
+  return `reauth=${await createReauthToken(userId, testEnv.JWT_SECRET)}`;
+}
+
+export const both = (...cookies: string[]): string => cookies.join('; ');
 
 export async function cookieFor(userId: number, role = 'employee'): Promise<string> {
   const token = await createSession(userId, `u${userId}@example.com`, role, testEnv.JWT_SECRET);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { testEnv } from './helpers';
 
 const TABLES_CHILD_FIRST = [
+  'notifications', 'otp_challenges', 'balance_ledger', 'requests', 'leave_policies', 'holidays',
   'audit_log', 'app_settings', 'timesheets', 'leave_requests', 'attendance_days', 'attendance_raw_logs',
   'report_periods', 'projects', 'shifts', 'departments', 'users',
 ];
@@ -13,7 +14,7 @@ async function run(queries: string[]): Promise<void> {
 describe('migration 0003', () => {
   it('upgrades a database that already holds 0001+0002 data without losing rows', async () => {
     const byName = Object.fromEntries(testEnv.TEST_MIGRATIONS.map((m) => [m.name, m.queries]));
-    expect(Object.keys(byName).sort()).toEqual(['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql']);
+    expect(Object.keys(byName).sort()).toEqual(['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql', '0004_workflow.sql']);
 
     for (const t of TABLES_CHILD_FIRST) await testEnv.DB.prepare(`DROP TABLE IF EXISTS ${t}`).run();
     await run(byName['0001_baseline.sql']);
@@ -45,5 +46,32 @@ describe('migration 0003', () => {
     await expect(testEnv.DB.prepare("UPDATE audit_log SET action = 'z'").run()).rejects.toThrow(/append-only/);
     await expect(testEnv.DB.prepare('DELETE FROM audit_log').run()).rejects.toThrow(/append-only/);
     expect(await testEnv.DB.prepare('SELECT action FROM audit_log').first()).toEqual({ action: 'x' });
+  });
+});
+
+describe('migration 0004', () => {
+  it('upgrades a 0003 database: keeps users and moves old leave requests into requests', async () => {
+    const byName = Object.fromEntries(testEnv.TEST_MIGRATIONS.map((m) => [m.name, m.queries]));
+    for (const t of TABLES_CHILD_FIRST) await testEnv.DB.prepare(`DROP TABLE IF EXISTS ${t}`).run();
+    for (const n of ['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql']) await run(byName[n]);
+    await testEnv.DB.prepare("INSERT INTO users (email, full_name, role, password_hash) VALUES ('admin@example.com', 'Admin', 'admin', 'h')").run();
+    await testEnv.DB.prepare(
+      "INSERT INTO leave_requests (user_id, type, start_datetime, end_datetime, status, created_at) VALUES (1, 'comp_off', '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 'pending', '2026-11-30 08:00:00')"
+    ).run();
+
+    await run(byName['0004_workflow.sql']);
+
+    expect(await testEnv.DB.prepare('SELECT email, role, password_hash, hire_date FROM users').first()).toEqual({ email: 'admin@example.com', role: 'admin', password_hash: 'h', hire_date: null });
+    expect(await testEnv.DB.prepare('SELECT user_id, kind, leave_type, start_date, end_date, status FROM requests').first()).toEqual({
+      user_id: 1, kind: 'leave', leave_type: 'comp', start_date: '2026-12-01', end_date: '2026-12-02', status: 'pending',
+    });
+    expect(await testEnv.DB.prepare('SELECT annual_days, seniority_step_years, seniority_bonus_days, carry_over_months FROM leave_policies').first())
+      .toEqual({ annual_days: 12, seniority_step_years: 5, seniority_bonus_days: 1, carry_over_months: 12 });
+  });
+
+  it('allows one reminder of each kind per person per day', async () => {
+    const insert = () => testEnv.DB.prepare("INSERT INTO notifications (user_id, kind, ref, status, created_at) VALUES (1, 'approval_digest', '2026-12-16', 'sent', 'x')").run();
+    await insert();
+    await expect(insert()).rejects.toThrow();
   });
 });

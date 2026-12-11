@@ -9,8 +9,9 @@ database_id = "ee8e78a0-eeb2-4ca2-bc72-4e1024af3e5e"
 migrations_dir = "migrations"
 
 # 00:30 Asia/Ho_Chi_Minh = 17:30 UTC: closes the previous local day (absent / missing).
+# 08:30 Asia/Ho_Chi_Minh = 01:30 UTC: approval reminders (see REMINDER_CRON in src/index.ts).
 [triggers]
-crons = ["30 17 * * *"]
+crons = ["30 17 * * *", "30 1 * * *"]
 
 [vars]
 # Comma-separated list of origins allowed to call this API with credentials.
@@ -20,11 +21,17 @@ ALLOWED_ORIGINS = "http://localhost:5173"
 # Set them locally in .dev.vars (gitignored) and in deployed environments via:
 #   wrangler secret put JWT_SECRET
 #   wrangler secret put TOTP_ENCRYPTION_KEY
+# BREVO_API_KEY (email codes and reminders) is a secret too:
+#   wrangler secret put BREVO_API_KEY --env production
+# Without it the API still runs, but no email is sent (sign-in codes included).
 
 [env.production.vars]
 # The web app is served from the same origin (Pages on ts.fc.io.vn, this Worker on
 # ts.fc.io.vn/api/*), so CORS is not needed in practice; listed explicitly anyway.
 ALLOWED_ORIGINS = "https://ts.fc.io.vn"
+EMAIL_FROM = "no-reply@fc.io.vn"
+EMAIL_FROM_NAME = "Time Sheet"
+APP_URL = "https://ts.fc.io.vn"
 
 # Same hostname as the web app so the SameSite=Lax session cookie stays first-party.
 [[env.production.routes]]
@@ -40,4 +47,4 @@ database_id = "ee8e78a0-eeb2-4ca2-bc72-4e1024af3e5e"
 migrations_dir = "migrations"
 
 [env.production.triggers]
-crons = ["30 17 * * *"]
+crons = ["30 17 * * *", "30 1 * * *"]

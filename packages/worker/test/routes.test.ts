@@ -175,14 +175,15 @@ describe('timesheet and leave validation', () => {
       ['/api/timesheets', { project_id: 'x', date: '2026-11-20', hours: 1 }],
       ['/api/timesheets', { project_id: 1, date: '20/11/2026', hours: 1 }],
       ['/api/timesheets', { project_id: 1, date: '2026-11-20', hours: 0 }],
-      ['/api/leave-requests', { type: 'holiday', start_datetime: '2026-11-20', end_datetime: '2026-11-21' }],
-      ['/api/leave-requests', { type: 'annual', start_datetime: 'not-a-date', end_datetime: '2026-11-21' }],
+      ['/api/requests', { kind: 'holiday', start_date: '2026-11-20' }],
+      ['/api/requests', { kind: 'leave', leave_type: 'annual', start_date: 'not-a-date' }],
+      ['/api/requests', { kind: 'leave', start_date: '2026-11-20' }],
     ] as const) {
       const res = await api(path, { method: 'POST', cookie, body: JSON.stringify(body) });
       expect(res.status, JSON.stringify(body)).toBe(400);
       expect(await res.json()).toMatchObject({ code: 'validation_error' });
     }
-    const notJson = await api('/api/leave-requests', { method: 'POST', cookie, body: 'oops' });
+    const notJson = await api('/api/requests', { method: 'POST', cookie, body: 'oops' });
     expect(await notJson.json()).toMatchObject({ code: 'invalid_json' });
   });
 
@@ -198,14 +199,5 @@ describe('timesheet and leave validation', () => {
     expect(over.status).toBe(400);
     expect(await over.json()).toMatchObject({ code: 'hours_exceed_worked' });
   });
-
-  it('creates and lists leave requests for the caller only', async () => {
-    const userId = await seedUser();
-    const cookie = await cookieFor(userId);
-    const other = await cookieFor(await seedUser());
-    const res = await api('/api/leave-requests', { method: 'POST', cookie, body: JSON.stringify({ type: 'annual', start_datetime: '2026-12-01T00:00:00Z', end_datetime: '2026-12-02T00:00:00Z' }) });
-    expect(res.status).toBe(200);
-    expect(((await (await api('/api/leave-requests', { cookie })).json()) as unknown[]).length).toBe(1);
-    expect(((await (await api('/api/leave-requests', { cookie: other })).json()) as unknown[]).length).toBe(0);
-  });
 });
+
