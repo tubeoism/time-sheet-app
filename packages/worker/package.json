@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p scripts/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "backfill": "esbuild scripts/backfill.ts --bundle --platform=node --format=esm --log-level=warning --outfile=.wrangler/backfill.mjs && node .wrangler/backfill.mjs"
+    "backfill": "esbuild scripts/backfill.ts --bundle --platform=node --format=esm --log-level=warning --outfile=.wrangler/backfill.mjs && node .wrangler/backfill.mjs",
+    "bootstrap": "esbuild scripts/bootstrap.ts --bundle --platform=node --format=esm --log-level=warning --outfile=.wrangler/bootstrap.mjs && node .wrangler/bootstrap.mjs"
   },
   "devDependencies": {
     "@types/cookie": "^0.6.0",
