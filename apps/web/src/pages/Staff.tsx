@@ -12,8 +12,10 @@ import Button from '../components/ui/Button';
 import FormField from '../components/ui/FormField';
 import Select from '../components/ui/Select';
 import Badge from '../components/ui/Badge';
+import ImportCard from '../components/ImportCard';
+import CatalogCard from '../components/CatalogCard';
 
-const ROLES: Role[] = ['employee', 'manager', 'hr', 'admin'];
+const ROLES: Role[] = ['employee', 'manager', 'hr', 'director', 'admin'];
 
 interface UserForm {
   email: string;
@@ -54,6 +56,9 @@ export default function Staff() {
 
   const isAdmin = me?.role === 'admin';
   const isHr = me?.role === 'hr';
+  // Directors see everything here but change nothing.
+  const canEdit = isAdmin || isHr;
+  const [showPending, setShowPending] = useState(false);
   const nameOf = (id: number | null) => users.find((u) => u.id === id)?.full_name ?? '';
   const refresh = (key: string) => qc.invalidateQueries({ queryKey: ['admin', key] });
 
@@ -99,16 +104,19 @@ export default function Staff() {
       <Card className="p-6 mb-6">
         <div className="flex justify-between items-center mb-4">
           <h2 className="text-lg font-medium text-gray-900">Staff</h2>
-          <Button size="sm" onClick={() => { setForm(blank); setEditing('new'); }}>Add person</Button>
+          <div className="flex gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setShowPending((v) => !v)}>{showPending ? 'Hide pending leave' : 'Show pending leave'}</Button>
+            {canEdit && <Button size="sm" onClick={() => { setForm(blank); setEditing('new'); }}>Add person</Button>}
+          </div>
         </div>
 
-        {editing !== null && (
+        {canEdit && editing !== null && (
           <form onSubmit={saveUser} className="mb-6 grid grid-cols-1 md:grid-cols-3 gap-3 rounded-md border border-gray-200 p-4">
             <FormField label="Email" type="email" required disabled={editing !== 'new'} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             <FormField label="Full name" required value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} />
             <FormField label="Employee code" value={form.employee_code} onChange={(e) => setForm({ ...form, employee_code: e.target.value })} />
-            <Select label="Direct manager (approves their requests)" value={form.manager_id} onChange={(e) => setForm({ ...form, manager_id: e.target.value })}>
-              <option value="">None (HR approves)</option>
+            <Select label="Direct manager (acknowledges their requests)" value={form.manager_id} onChange={(e) => setForm({ ...form, manager_id: e.target.value })}>
+              <option value="">None (goes straight to a Director)</option>
               {users.filter((u) => u.status === 'active' && u.id !== editing).map((u) => <option key={u.id} value={u.id}>{u.full_name}</option>)}
             </Select>
             <Select label="Department" value={form.dept_id} onChange={(e) => setForm({ ...form, dept_id: e.target.value })}>
@@ -136,7 +144,7 @@ export default function Staff() {
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead className="text-left text-gray-500">
-              <tr><th className="py-2 pr-4">Name</th><th className="pr-4">Email</th><th className="pr-4">Role</th><th className="pr-4">Manager</th><th className="pr-4">Hire date</th><th /></tr>
+              <tr><th className="py-2 pr-4">Name</th><th className="pr-4">Email</th><th className="pr-4">Role</th><th className="pr-4">Manager</th><th className="pr-4">Hire date</th><th className="pr-4 text-right" title="Approved annual leave usable today">Leave left</th>{showPending && <th className="pr-4 text-right" title="Annual leave days in requests not yet approved">Pending</th>}<th /></tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {users.map((u) => (
@@ -146,8 +154,10 @@ export default function Staff() {
                   <td className="pr-4">{u.role}</td>
                   <td className="pr-4">{nameOf(u.manager_id)}</td>
                   <td className="pr-4">{u.hire_date ?? ''}</td>
+                  <td className="pr-4 text-right">{u.leave?.available ?? ''}</td>
+                  {showPending && <td className="pr-4 text-right">{u.leave?.pending ? u.leave.pending : ''}</td>}
                   <td className="text-right whitespace-nowrap">
-                    <Button size="sm" variant="ghost" onClick={() => { setForm(toForm(u)); setEditing(u.id); }}>Edit</Button>
+                    {canEdit && <Button size="sm" variant="ghost" onClick={() => { setForm(toForm(u)); setEditing(u.id); }}>Edit</Button>}
                     <Button size="sm" variant="ghost" onClick={() => setBalanceFor(u)}>Leave balance</Button>
                   </td>
                 </tr>
@@ -159,48 +169,57 @@ export default function Staff() {
 
       {balanceFor && <BalancePanel user={balanceFor} canAdjust={isHr && balanceFor.id !== me?.id} onClose={() => setBalanceFor(null)} withReauth={withReauth} />}
 
+      <CatalogCard canEdit={canEdit} run={run} />
+      {canEdit && <ImportCard onImported={(entity) => refresh(entity === 'users' ? 'users' : entity)} />}
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <HolidaysCard holidays={holidays} onAdd={(h) => run(() => api.post('/admin/holidays', h), 'holidays', 'Could not save the holiday')} onRemove={(d) => run(() => api.delete(`/admin/holidays/${d}`), 'holidays', 'Could not remove the holiday')} />
-        <DepartmentsCard departments={departments} onAdd={(d) => run(() => api.post('/admin/departments', d), 'departments', 'Could not add the department')} />
+        <HolidaysCard canEdit={canEdit} holidays={holidays} onAdd={(h) => run(() => api.post('/admin/holidays', h), 'holidays', 'Could not save the holiday')} onRemove={(d) => run(() => api.delete(`/admin/holidays/${d}`), 'holidays', 'Could not remove the holiday')} />
+        <DepartmentsCard canEdit={canEdit} departments={departments} onAdd={(d) => run(() => api.post('/admin/departments', d), 'departments', 'Could not add the department')} />
         <PolicyCard policies={policies} canAdd={isAdmin} onAdd={(p) => run(() => api.post('/admin/leave-policies', p), 'policies', 'Could not save the policy')} />
       </div>
     </Layout>
   );
 }
 
-function HolidaysCard({ holidays, onAdd, onRemove }: { holidays: Holiday[]; onAdd: (h: Holiday) => Promise<boolean>; onRemove: (date: string) => Promise<boolean> }) {
+function HolidaysCard({ canEdit, holidays, onAdd, onRemove }: { canEdit: boolean; holidays: Holiday[]; onAdd: (h: Holiday) => Promise<boolean>; onRemove: (date: string) => Promise<boolean> }) {
   const [h, setH] = useState<Holiday>({ date: '', name: '' });
   return (
     <Card className="p-6">
       <h3 className="font-medium mb-3">Holidays</h3>
       <ul className="text-sm mb-3 max-h-48 overflow-y-auto divide-y divide-gray-100">
         {holidays.map((x) => (
-          <li key={x.date} className="py-1 flex justify-between"><span>{x.date} · {x.name}</span><button className="text-red-600 text-xs" onClick={() => onRemove(x.date)}>Remove</button></li>
+          <li key={x.date} className="py-1 flex justify-between"><span>{x.date} · {x.name}</span>{canEdit && <button className="text-red-600 text-xs" onClick={() => onRemove(x.date)}>Remove</button>}</li>
         ))}
         {!holidays.length && <li className="text-gray-400">None yet</li>}
       </ul>
-      <form className="space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await onAdd(h)) setH({ date: '', name: '' }); }}>
-        <FormField label="Date" type="date" required value={h.date} onChange={(e) => setH({ ...h, date: e.target.value })} />
-        <FormField label="Name" required value={h.name} onChange={(e) => setH({ ...h, name: e.target.value })} />
-        <Button type="submit" size="sm">Add holiday</Button>
-      </form>
+      {canEdit && (
+        <form className="space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await onAdd(h)) setH({ date: '', name: '' }); }}>
+          <FormField label="Date" type="date" required value={h.date} onChange={(e) => setH({ ...h, date: e.target.value })} />
+          <FormField label="Name" required value={h.name} onChange={(e) => setH({ ...h, name: e.target.value })} />
+          <Button type="submit" size="sm">Add holiday</Button>
+        </form>
+      )}
     </Card>
   );
 }
 
-function DepartmentsCard({ departments, onAdd }: { departments: Department[]; onAdd: (d: { name: string; code: string | null }) => Promise<boolean> }) {
+function DepartmentsCard({ canEdit, departments, onAdd }: { canEdit: boolean; departments: Department[]; onAdd: (d: { name: string; code: string | null }) => Promise<boolean> }) {
   const [name, setName] = useState('');
+  const [code, setCode] = useState('');
   return (
     <Card className="p-6">
       <h3 className="font-medium mb-3">Departments</h3>
       <ul className="text-sm mb-3 divide-y divide-gray-100">
-        {departments.map((d) => <li key={d.id} className="py-1">{d.name}</li>)}
+        {departments.map((d) => <li key={d.id} className="py-1">{d.code ? <strong>{d.code} · </strong> : null}{d.name}</li>)}
         {!departments.length && <li className="text-gray-400">None yet</li>}
       </ul>
-      <form className="space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await onAdd({ name, code: null })) setName(''); }}>
-        <FormField label="Name" required value={name} onChange={(e) => setName(e.target.value)} />
-        <Button type="submit" size="sm">Add department</Button>
-      </form>
+      {canEdit && (
+        <form className="space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await onAdd({ name, code: code.trim() ? code.trim().toUpperCase() : null })) { setName(''); setCode(''); } }}>
+          <FormField label="Code (used by CSV import)" value={code} onChange={(e) => setCode(e.target.value)} />
+          <FormField label="Name" required value={name} onChange={(e) => setName(e.target.value)} />
+          <Button type="submit" size="sm">Add department</Button>
+        </form>
+      )}
     </Card>
   );
 }

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { CreateRequestBody, RequestKind, RequestLeaveType } from '@time-sheet/shared';
 import { useBalance, useCreateRequest, useMyRequests, useRequestAction } from '../hooks/useRequests';
-import { describeRequest, KIND_LABELS, LEAVE_TYPE_LABELS } from '../lib/requests';
+import { ACK_LABELS, describeRequest, KIND_LABELS, LEAVE_TYPE_LABELS } from '../lib/requests';
 import { getErrorMessage } from '../lib/errors';
 import Card from './ui/Card';
 import Button from './ui/Button';
@@ -76,6 +76,7 @@ export default function RequestsWidget() {
               <li key={r.id} className="px-4 py-3 flex justify-between items-center gap-2 text-sm">
                 <div>
                   <span className="text-gray-900">{describeRequest(r)}</span>
+                  {r.status === 'pending' && r.manager_ack && <p className="text-xs text-gray-500">{ACK_LABELS[r.manager_ack]}; waiting for a Director</p>}
                   {r.decision_note && <p className="text-xs text-gray-500">“{r.decision_note}”</p>}
                 </div>
                 <div className="flex items-center gap-2">

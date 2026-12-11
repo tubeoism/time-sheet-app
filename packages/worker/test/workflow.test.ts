@@ -241,6 +241,10 @@ describe('requests and approval', () => {
     expect(await json(noCheck)).toMatchObject({ code: 'reauth_required' });
     expect((await post(`/api/requests/${r2.id}/revoke`, both(director2C, await reauthCookieFor(director2)), {})).status).toBe(400);
 
+    expect((await api('/api/requests/approved', { cookie: hrC })).status).toBe(403);
+    const approved = await json<{ id: number; requester_name: string }[]>(await api('/api/requests/approved', { cookie: director2C }));
+    expect(approved).toEqual([expect.objectContaining({ id: r2.id, requester_name: 'Staff' })]);
+
     const revoked = await post(`/api/requests/${r2.id}/revoke`, both(director2C, await reauthCookieFor(director2)), { note: 'Plans changed' });
     expect(await json(revoked)).toMatchObject({ status: 'cancelled' });
     expect(await balance(staffC)).toMatchObject({ available: 13 });
