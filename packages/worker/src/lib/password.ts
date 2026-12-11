@@ -1,7 +1,11 @@
 // PBKDF2-HMAC-SHA256 via Web Crypto (crypto.subtle). Not bcrypt/argon2: neither
 // has a native or trivially-portable WASM implementation in the Workers V8
 // isolate runtime; PBKDF2 is natively supported and hardware-accelerated.
-const ITERATIONS = 210_000; // OWASP-current recommendation for PBKDF2-SHA256
+// Cloudflare Workers caps PBKDF2 at 100,000 iterations in production (deriveBits
+// throws above that), although local workerd/vitest accepts more. Keep this at
+// the cap: 210,000 made every production login fail with a 500.
+export const MAX_ITERATIONS = 100_000;
+const ITERATIONS = MAX_ITERATIONS;
 const SALT_BYTES = 16;
 const HASH_BITS = 256;
 const ALGO_PREFIX = 'pbkdf2-sha256';
@@ -39,7 +43,7 @@ export async function verifyPassword(password: string, stored: string): Promise<
   if (parts.length !== 4 || parts[0] !== ALGO_PREFIX) return false;
 
   const iterations = Number(parts[1]);
-  if (!Number.isInteger(iterations) || iterations <= 0) return false;
+  if (!Number.isInteger(iterations) || iterations <= 0 || iterations > MAX_ITERATIONS) return false;
 
   const salt = fromBase64(parts[2]);
   const expected = fromBase64(parts[3]);

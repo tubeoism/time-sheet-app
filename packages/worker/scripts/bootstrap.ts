@@ -3,6 +3,7 @@
 //   npm run bootstrap -w worker                 # writes bootstrap-out/bootstrap.sql only
 //   npm run bootstrap -w worker -- --apply      # also runs it on the remote D1
 //   npm run bootstrap -w worker -- --db time-sheet-prod --env production --apply
+//   npm run bootstrap -w worker -- --reset-password --apply   # new password for an existing admin
 //
 // The password is typed here (hidden), hashed locally with the same PBKDF2 scheme
 // the Worker verifies, and never written anywhere in plain text. Do not use
@@ -55,7 +56,12 @@ async function main(): Promise<void> {
   if ((await ask('Repeat password (hidden): ', true)) !== password) throw new Error('passwords do not match');
   rl.close();
 
-  const sql = buildBootstrapSql({ email, fullName, passwordHash: await hashPassword(password) });
+  const sql = buildBootstrapSql({
+    email,
+    fullName,
+    passwordHash: await hashPassword(password),
+    resetPassword: flag('reset-password'),
+  });
   mkdirSync(outDir, { recursive: true });
   const file = join(outDir, 'bootstrap.sql');
   writeFileSync(file, sql, { mode: 0o600 });
@@ -66,7 +72,8 @@ async function main(): Promise<void> {
     console.log(`Review it, then run:\n  npx ${args.join(' ')}`);
     return;
   }
-  execFileSync('npx', args, { stdio: 'inherit' });
+  // On Windows npx is npx.cmd, which execFileSync can only start through a shell.
+  execFileSync('npx', args, { stdio: 'inherit', shell: process.platform === 'win32' });
   console.log(`Done. Log in as ${email}; the app will ask you to enrol TOTP.`);
 }
 

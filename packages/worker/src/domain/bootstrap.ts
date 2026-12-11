@@ -2,12 +2,15 @@
 // first admin account. Pure: the caller hashes the password (lib/password.ts)
 // and runs the SQL. Re-running is safe: the shift is only inserted when no shift
 // exists, and the admin insert is skipped when the email is already taken.
+// With resetPassword, an existing admin with that email gets the new password.
 
 export interface BootstrapInput {
   email: string;
   fullName: string;
   /** Output of hashPassword(); never the plain password. */
   passwordHash: string;
+  /** Also replace the password of an existing admin with this email. */
+  resetPassword?: boolean;
 }
 
 export const MIN_PASSWORD_LENGTH = 12;
@@ -46,6 +49,12 @@ export function buildBootstrapSql(input: BootstrapInput): string {
     'INSERT INTO users (email, full_name, role, status, password_hash)',
     `SELECT ${sql(email)}, ${sql(input.fullName.trim())}, 'admin', 'active', ${sql(input.passwordHash)}`,
     `WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ${sql(email)});`,
+    ...(input.resetPassword
+      ? [
+          '-- Reset: replace the password of the existing admin with this email.',
+          `UPDATE users SET password_hash = ${sql(input.passwordHash)} WHERE email = ${sql(email)} AND role = 'admin';`,
+        ]
+      : []),
     '',
   ].join('\n');
 }
