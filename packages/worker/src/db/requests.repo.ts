@@ -10,7 +10,7 @@ export interface RequestRow extends RequestItem {
 }
 
 export const PUBLIC_COLUMNS =
-  'r.id, r.user_id, r.kind, r.leave_type, r.start_date, r.end_date, r.half_day, r.days, r.minutes, r.reason, r.status, r.needs_hr, r.decided_by, r.decided_at, r.decision_note, r.created_at';
+  'r.id, r.user_id, r.kind, r.leave_type, r.start_date, r.end_date, r.half_day, r.days, r.minutes, r.reason, r.status, r.needs_hr, r.manager_ack, r.manager_ack_by, r.manager_ack_at, r.manager_ack_note, r.decided_by, r.decided_at, r.decision_note, r.created_at';
 
 export async function findById(env: Env, id: number): Promise<RequestRow | null> {
   const row = await env.DB.prepare('SELECT * FROM requests WHERE id = ?').bind(id).first<RequestRow>();
@@ -25,22 +25,32 @@ export async function listByUser(env: Env, userId: number, limit = 100): Promise
 }
 
 /**
- * Pending requests this person may decide (mirrors domain canDecide): reports'
- * requests for a direct manager; for HR, requests flagged for HR and those of
- * people with no manager. Never the person's own.
+ * "Waiting for me" (mirrors domain canDecide / canAcknowledge): for a
+ * Director, every pending request but their own; for anyone, pending
+ * requests of their direct reports that they have not acknowledged yet.
  */
 export async function listInbox(env: Env, actor: { id: number; role: string }): Promise<RequestItem[]> {
-  const isHr = actor.role === 'hr' ? 1 : 0;
+  const isDirector = actor.role === 'director' ? 1 : 0;
   const { results } = await env.DB.prepare(
-    `SELECT ${PUBLIC_COLUMNS}, u.full_name AS requester_name, u.email AS requester_email
+    `SELECT ${PUBLIC_COLUMNS}, u.full_name AS requester_name, u.email AS requester_email,
+            (?2 = 1) AS can_decide,
+            (u.manager_id = ?1 AND r.manager_ack IS NULL) AS can_acknowledge
      FROM requests r JOIN users u ON u.id = r.user_id
      WHERE r.status = 'pending' AND r.user_id != ?1
-       AND ((r.needs_hr = 0 AND u.manager_id = ?1)
-         OR (?2 = 1 AND (r.needs_hr = 1 OR u.manager_id IS NULL)))
+       AND (?2 = 1 OR (u.manager_id = ?1 AND r.manager_ack IS NULL))
      ORDER BY r.id`
   )
-    .bind(actor.id, isHr)
-    .all<RequestItem>();
+    .bind(actor.id, isDirector)
+    .all<Omit<RequestItem, 'can_decide' | 'can_acknowledge'> & { can_decide: number; can_acknowledge: number }>();
+  return results.map((r) => ({ ...r, can_decide: Boolean(r.can_decide), can_acknowledge: Boolean(r.can_acknowledge) }));
+}
+
+/** Recently approved requests, newest decision first, for a Director to review or revoke. */
+export async function listRecentlyApproved(env: Env, limit = 50): Promise<RequestItem[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT ${PUBLIC_COLUMNS}, u.full_name AS requester_name, u.email AS requester_email
+     FROM requests r JOIN users u ON u.id = r.user_id WHERE r.status = 'approved' ORDER BY r.decided_at DESC, r.id DESC LIMIT ?`
+  ).bind(limit).all<RequestItem>();
   return results;
 }
 
@@ -92,6 +102,20 @@ export async function insert(env: Env, r: RequestInsert): Promise<number> {
 export function decideStatement(env: Env, id: number, from: RequestStatus, to: RequestStatus, actorId: number, at: string, note: string | null): D1PreparedStatement {
   return env.DB.prepare('UPDATE requests SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ? AND status = ?')
     .bind(to, actorId, at, note, id, from);
+}
+
+export function acknowledgeStatement(env: Env, id: number, ack: string, actorId: number, at: string, note: string | null): D1PreparedStatement {
+  return env.DB.prepare(
+    "UPDATE requests SET manager_ack = ?, manager_ack_by = ?, manager_ack_at = ?, manager_ack_note = ? WHERE id = ? AND status = 'pending' AND manager_ack IS NULL"
+  ).bind(ack, actorId, at, note, id);
+}
+
+/** Annual days held by pending requests, per person. */
+export async function pendingAnnualDaysByUser(env: Env): Promise<Map<number, number>> {
+  const { results } = await env.DB.prepare(
+    "SELECT user_id, SUM(days) AS d FROM requests WHERE status = 'pending' AND kind = 'leave' AND leave_type = 'annual' GROUP BY user_id"
+  ).all<{ user_id: number; d: number }>();
+  return new Map(results.map((r) => [r.user_id, r.d]));
 }
 
 export function cancelStatement(env: Env, id: number, from: RequestStatus, actorId: number, at: string, note: string | null): D1PreparedStatement {

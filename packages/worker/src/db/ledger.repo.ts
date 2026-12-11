@@ -22,6 +22,11 @@ export async function listForUser(env: Env, userId: number, account: LedgerAccou
   return results;
 }
 
+export async function listAllForAccount(env: Env, account: LedgerAccount): Promise<LedgerRow[]> {
+  const { results } = await env.DB.prepare('SELECT * FROM balance_ledger WHERE account = ? ORDER BY id').bind(account).all<LedgerRow>();
+  return results;
+}
+
 export async function listForRequest(env: Env, requestId: number): Promise<LedgerRow[]> {
   const { results } = await env.DB.prepare('SELECT * FROM balance_ledger WHERE request_id = ? ORDER BY id').bind(requestId).all<LedgerRow>();
   return results;

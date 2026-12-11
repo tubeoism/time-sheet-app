@@ -10,7 +10,7 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
 export default function Layout({ children }: PropsWithChildren) {
   const { user, logout } = useAuth();
   const { data: inbox = [] } = useInbox();
-  const canManage = user?.role === 'admin' || user?.role === 'hr';
+  const canSeeStaff = user?.role === 'admin' || user?.role === 'hr' || user?.role === 'director';
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -23,7 +23,7 @@ export default function Layout({ children }: PropsWithChildren) {
               <NavLink to="/approvals" className={linkClass}>
                 Approvals{inbox.length > 0 && <span className="ml-1 rounded-full bg-red-600 px-2 text-xs text-white">{inbox.length}</span>}
               </NavLink>
-              {canManage && <NavLink to="/admin/staff" className={linkClass}>Staff</NavLink>}
+              {canSeeStaff && <NavLink to="/admin/staff" className={linkClass}>Staff</NavLink>}
             </div>
             <div className="flex items-center gap-4">
               <span className="text-gray-700 text-sm">Hello, {user?.full_name}</span>

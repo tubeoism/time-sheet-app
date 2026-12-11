@@ -23,6 +23,7 @@ import {
 } from '../lib/session';
 import { issueOtp, verifyOtp } from '../services/otp';
 import { clientMeta } from '../lib/request-meta';
+import { requiresAuthenticator } from '../domain/roles';
 
 interface TotpActor {
   userId: number;
@@ -122,8 +123,9 @@ authRoutes.post('/logout', async (c) => {
 });
 
 // ---- Email one-time code sign-in (P1). The answer is the same whether or not
-// the email belongs to an account. TOTP stays optional: if the account has it
-// switched on, the code is followed by the authenticator step.
+// the email belongs to an account. After the code: the authenticator step when
+// the account has it on; admin, HR and Directors without one must set it up
+// first; everyone else gets a session.
 authRoutes.post('/otp/request', async (c) => {
   const body = await parseJsonBody(c, otpRequestSchema);
   await issueOtp(c.env, body.email, 'login', clientMeta(c));
@@ -138,6 +140,11 @@ authRoutes.post('/otp/verify', async (c) => {
     const pendingToken = await createPendingTotpToken(user.id, 'totp_verify', c.env.JWT_SECRET);
     c.header('Set-Cookie', setPendingCookie(pendingToken), { append: true });
     return c.json({ status: 'totp_required' as const });
+  }
+  if (requiresAuthenticator(user.role)) {
+    const pendingToken = await createPendingTotpToken(user.id, 'totp_enroll', c.env.JWT_SECRET);
+    c.header('Set-Cookie', setPendingCookie(pendingToken), { append: true });
+    return c.json({ status: 'totp_enrollment_required' as const });
   }
   const sessionToken = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
   c.header('Set-Cookie', setSessionCookie(sessionToken, user.role), { append: true });

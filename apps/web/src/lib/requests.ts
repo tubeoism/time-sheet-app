@@ -25,3 +25,8 @@ export function describeRequest(r: RequestItem): string {
 /** Same rule as the server: only late/early requests of 60 minutes or less. */
 export const isBatchable = (r: RequestItem): boolean =>
   (r.kind === 'late_arrival' || r.kind === 'early_leave') && r.minutes !== null && r.minutes <= 60;
+
+export const ACK_LABELS: Record<string, string> = {
+  acknowledged: 'Manager acknowledged',
+  disagreed: 'Manager disagreed',
+};

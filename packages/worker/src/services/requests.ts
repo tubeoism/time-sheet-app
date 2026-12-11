@@ -6,11 +6,15 @@ import * as usersRepo from '../db/users.repo';
 import * as auditRepo from '../db/audit.repo';
 import { allocateDebit, availableOn, countLeaveDays } from '../domain/leave';
 import {
+  acknowledgeNoteProblem,
+  canAcknowledge,
   canBatchApprove,
   canDecide,
-  needsHrDecision,
+  decisionNoteProblem,
+  isLateReport,
   nextStatus,
   validateRequestInput,
+  type ManagerAck,
   type RequestKind,
 } from '../domain/requests';
 import { ApiError } from '../lib/errors';
@@ -27,6 +31,7 @@ export interface Actor {
 const publicView = (r: requestsRepo.RequestRow): RequestItem => ({
   id: r.id, user_id: r.user_id, kind: r.kind, leave_type: r.leave_type, start_date: r.start_date, end_date: r.end_date,
   half_day: r.half_day, days: r.days, minutes: r.minutes, reason: r.reason, status: r.status, needs_hr: r.needs_hr,
+  manager_ack: r.manager_ack, manager_ack_by: r.manager_ack_by, manager_ack_at: r.manager_ack_at, manager_ack_note: r.manager_ack_note,
   decided_by: r.decided_by, decided_at: r.decided_at, decision_note: r.decision_note, created_at: r.created_at,
 });
 
@@ -65,7 +70,7 @@ export async function createRequest(env: Env, actor: Actor, body: CreateRequestB
     days,
     minutes: body.kind === 'leave' ? null : body.minutes ?? null,
     reason: body.reason || null,
-    needsHr: needsHrDecision(kind, body.start_date, today, isWorkingDay),
+    needsHr: isLateReport(kind, body.start_date, today, isWorkingDay),
     ip: meta.ip,
     deviceInfo: meta.deviceInfo,
     channel: meta.channel,
@@ -94,9 +99,11 @@ export async function decide(
   meta: ClientMeta,
   now: string = nowIso()
 ): Promise<RequestItem> {
-  const { req, requester } = await loadForDecision(env, id);
-  if (!canDecide(actor, req, requester)) throw new ApiError(403, 'forbidden', 'You cannot decide this request');
-  const to = nextStatus(req.status, action, 'approver');
+  const { req } = await loadForDecision(env, id);
+  if (!canDecide(actor, req)) throw new ApiError(403, 'forbidden', 'Only a Director can decide this request');
+  const problem = decisionNoteProblem(action, note);
+  if (problem) throw new ApiError(400, 'validation_error', problem);
+  const to = nextStatus(req.status, action, 'director');
   if (!to) throw new ApiError(409, 'invalid_state', `Request is already ${req.status}`);
 
   const statements: D1PreparedStatement[] = [requestsRepo.decideStatement(env, id, 'pending', to, actor.id, now, note)];
@@ -128,13 +135,42 @@ export async function decide(
 }
 
 /**
- * The requester cancels their own pending request. HR cancels an approved one;
+ * The direct manager acknowledges a pending request, or records that they
+ * disagree (with a reason). It does not change the status: a Director decides.
+ */
+export async function acknowledge(
+  env: Env,
+  actor: Actor,
+  id: number,
+  ack: ManagerAck,
+  note: string | null,
+  meta: ClientMeta,
+  now: string = nowIso()
+): Promise<RequestItem> {
+  const { req, requester } = await loadForDecision(env, id);
+  if (requester.manager_id !== actor.id || req.user_id === actor.id) throw new ApiError(403, 'forbidden', 'Only the direct manager can acknowledge this request');
+  if (!canAcknowledge(actor, req, requester)) throw new ApiError(409, 'invalid_state', req.status === 'pending' ? 'Already acknowledged' : `Request is already ${req.status}`);
+  const problem = acknowledgeNoteProblem(ack, note);
+  if (problem) throw new ApiError(400, 'validation_error', problem);
+  const results = await env.DB.batch([
+    requestsRepo.acknowledgeStatement(env, id, ack, actor.id, now, note),
+    auditRepo.insertStatement(env, {
+      actorId: actor.id, action: ack === 'acknowledged' ? 'request_acknowledged' : 'request_disagreed', entity: 'request', entityId: id,
+      before: { manager_ack: null }, after: { manager_ack: ack, note }, at: now, ...auditMeta(meta),
+    }),
+  ]);
+  if (!results[0].meta.changes) throw new ApiError(409, 'invalid_state', 'Request was changed by someone else');
+  return publicView((await requestsRepo.findById(env, id))!);
+}
+
+/**
+ * The requester cancels their own pending request. A Director cancels an approved one;
  * every ledger entry the approval made is reversed in the same batch.
  */
 export async function cancel(env: Env, actor: Actor, id: number, note: string | null, meta: ClientMeta, now: string = nowIso()): Promise<RequestItem> {
   const { req } = await loadForDecision(env, id);
-  // Your own request: only while pending (HR cannot revoke their own approved one).
-  const as = req.user_id === actor.id ? 'requester' : actor.role === 'hr' ? 'hr' : null;
+  // Your own request: only while pending (a Director cannot revoke their own approved one).
+  const as = req.user_id === actor.id ? 'requester' : actor.role === 'director' ? 'director' : null;
   if (!as) throw new ApiError(403, 'forbidden', 'You cannot cancel this request');
   const to = nextStatus(req.status, 'cancel', as);
   if (!to) throw new ApiError(409, 'invalid_state', `Request is ${req.status}`);

@@ -48,10 +48,18 @@ export default function Login() {
     setIsSubmitting(true);
     try {
       const result = await verifyEmailCode(email, code);
-      if ('status' in result) {
+      if ('status' in result && result.status === 'totp_required') {
         setCode('');
         setInfo('');
         setStep('totp_verify');
+      } else if ('status' in result) {
+        // Admin, HR and Directors must use an authenticator app.
+        setCode('');
+        setInfo('Your role needs an authenticator app. Scan the code below to set it up.');
+        const enrollment = await enrollTotp();
+        setManualSecret(enrollment.secret);
+        setQrDataUrl(await QRCode.toDataURL(enrollment.otpauthUri));
+        setStep('totp_enroll');
       } else {
         navigate(from, { replace: true });
       }

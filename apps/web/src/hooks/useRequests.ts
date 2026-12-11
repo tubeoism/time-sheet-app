@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import type { BalanceSummary, BatchApproveResult, CreateRequestBody, RequestItem } from '@time-sheet/shared';
+import type { BalanceSummary, BatchApproveResult, CreateRequestBody, ManagerAck, RequestItem } from '@time-sheet/shared';
 
 const MINE = ['requests', 'mine'];
 const INBOX = ['requests', 'inbox'];
@@ -40,6 +40,32 @@ export function useRequestAction() {
   return useMutation({
     mutationFn: async ({ id, action, note }: { id: number; action: 'approve' | 'reject' | 'cancel'; note?: string }) =>
       (await api.post<RequestItem>(`/requests/${id}/${action}`, note ? { note } : {})).data,
+    onSuccess: invalidate,
+  });
+}
+
+export function useAcknowledge() {
+  const invalidate = useInvalidateRequests();
+  return useMutation({
+    mutationFn: async ({ id, ack, note }: { id: number; ack: ManagerAck; note?: string }) =>
+      (await api.post<RequestItem>(`/requests/${id}/acknowledge`, { ack, ...(note ? { note } : {}) })).data,
+    onSuccess: invalidate,
+  });
+}
+
+/** Directors only: recently approved requests, to revoke one. */
+export function useRecentlyApproved(enabled: boolean) {
+  return useQuery({
+    queryKey: ['requests', 'approved'],
+    queryFn: async () => (await api.get<RequestItem[]>('/requests/approved')).data,
+    enabled,
+  });
+}
+
+export function useRevoke() {
+  const invalidate = useInvalidateRequests();
+  return useMutation({
+    mutationFn: async ({ id, note }: { id: number; note: string }) => (await api.post<RequestItem>(`/requests/${id}/revoke`, { note })).data,
     onSuccess: invalidate,
   });
 }
