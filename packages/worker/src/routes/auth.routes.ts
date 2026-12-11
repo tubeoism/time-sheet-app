@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { loginRequestSchema, totpVerifyRequestSchema } from '@time-sheet/shared';
+import { loginRequestSchema, otpRequestSchema, otpVerifySchema, reauthVerifySchema, totpVerifyRequestSchema } from '@time-sheet/shared';
 import type { AppEnv } from '../types';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { ApiError, parseJsonBody } from '../lib/errors';
@@ -17,7 +17,11 @@ import {
   getPendingTotpToken,
   setPendingCookie,
   clearPendingCookie,
+  createReauthToken,
+  setReauthCookie,
+  clearReauthCookie,
 } from '../lib/session';
+import { issueOtp, verifyOtp } from '../services/otp';
 import { clientMeta } from '../lib/request-meta';
 
 interface TotpActor {
@@ -94,7 +98,7 @@ authRoutes.post('/login/totp', async (c) => {
   }
 
   const sessionToken = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
-  c.header('Set-Cookie', setSessionCookie(sessionToken), { append: true });
+  c.header('Set-Cookie', setSessionCookie(sessionToken, user.role), { append: true });
   c.header('Set-Cookie', clearPendingCookie(), { append: true });
   await auditRepo.write(c.env, { actorId: user.id, action: 'login', entity: 'auth', entityId: user.id, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
   return c.json({ user: usersRepo.toPublicUser(user) });
@@ -105,7 +109,7 @@ authRoutes.get('/me', async (c) => {
   if (!session) return c.json({ authenticated: false }, 401);
 
   const user = await usersRepo.findById(c.env, session.sub);
-  if (!user) return c.json({ authenticated: false }, 401);
+  if (!user || user.status !== 'active') return c.json({ authenticated: false }, 401);
 
   return c.json({ authenticated: true, user: usersRepo.toPublicUser(user) });
 });
@@ -113,6 +117,59 @@ authRoutes.get('/me', async (c) => {
 authRoutes.post('/logout', async (c) => {
   c.header('Set-Cookie', clearSessionCookie(), { append: true });
   c.header('Set-Cookie', clearPendingCookie(), { append: true });
+  c.header('Set-Cookie', clearReauthCookie(), { append: true });
+  return c.json({ success: true });
+});
+
+// ---- Email one-time code sign-in (P1). The answer is the same whether or not
+// the email belongs to an account. TOTP stays optional: if the account has it
+// switched on, the code is followed by the authenticator step.
+authRoutes.post('/otp/request', async (c) => {
+  const body = await parseJsonBody(c, otpRequestSchema);
+  await issueOtp(c.env, body.email, 'login', clientMeta(c));
+  return c.json({ status: 'sent' as const });
+});
+
+authRoutes.post('/otp/verify', async (c) => {
+  const body = await parseJsonBody(c, otpVerifySchema);
+  const meta = clientMeta(c);
+  const user = await verifyOtp(c.env, body.email, body.code, 'login', meta);
+  if (user.totp_enabled) {
+    const pendingToken = await createPendingTotpToken(user.id, 'totp_verify', c.env.JWT_SECRET);
+    c.header('Set-Cookie', setPendingCookie(pendingToken), { append: true });
+    return c.json({ status: 'totp_required' as const });
+  }
+  const sessionToken = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
+  c.header('Set-Cookie', setSessionCookie(sessionToken, user.role), { append: true });
+  await auditRepo.write(c.env, { actorId: user.id, action: 'login', entity: 'auth', entityId: user.id, after: { method: 'email_otp' }, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
+  return c.json({ user: usersRepo.toPublicUser(user) });
+});
+
+// ---- Re-confirmation for sensitive actions: a fresh email code, or the
+// authenticator code when TOTP is on. Grants a 10-minute reauth cookie.
+authRoutes.post('/reauth/request', requireAuth, async (c) => {
+  await issueOtp(c.env, c.get('session').email, 'reauth', clientMeta(c));
+  return c.json({ status: 'sent' as const });
+});
+
+authRoutes.post('/reauth/verify', requireAuth, async (c) => {
+  const body = await parseJsonBody(c, reauthVerifySchema);
+  const session = c.get('session');
+  const meta = clientMeta(c);
+  if (body.method === 'totp') {
+    const user = await usersRepo.findById(c.env, session.sub);
+    if (!user?.totp_enabled || !user.totp_secret) throw new ApiError(400, 'totp_not_enabled', 'TOTP is not enabled');
+    const secret = await decryptSecret(user.totp_secret, c.env.TOTP_ENCRYPTION_KEY);
+    if (!verifyTotpCode(secret, body.code)) {
+      await auditRepo.write(c.env, { actorId: user.id, action: 'reauth_failed', entity: 'auth', entityId: user.id, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
+      throw new ApiError(401, 'invalid_code', 'Invalid code');
+    }
+  } else {
+    const user = await verifyOtp(c.env, session.email, body.code, 'reauth', meta);
+    if (user.id !== session.sub) throw new ApiError(401, 'invalid_code', 'Invalid code');
+  }
+  c.header('Set-Cookie', setReauthCookie(await createReauthToken(session.sub, c.env.JWT_SECRET)), { append: true });
+  await auditRepo.write(c.env, { actorId: session.sub, action: 'reauth', entity: 'auth', entityId: session.sub, after: { method: body.method }, channel: meta.channel, ip: meta.ip, requestId: meta.requestId });
   return c.json({ success: true });
 });
 
@@ -151,7 +208,7 @@ authRoutes.post('/totp/verify', async (c) => {
 
   if (actor.viaPendingEnroll) {
     const sessionToken = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
-    c.header('Set-Cookie', setSessionCookie(sessionToken), { append: true });
+    c.header('Set-Cookie', setSessionCookie(sessionToken, user.role), { append: true });
     c.header('Set-Cookie', clearPendingCookie(), { append: true });
     return c.json({ user: usersRepo.toPublicUser(user) });
   }

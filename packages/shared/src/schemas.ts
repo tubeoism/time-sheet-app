@@ -56,3 +56,76 @@ export const auditLogQuerySchema = z.object({
 });
 
 export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;
+
+// ---- P1: email OTP, requests, staff and policies ----
+
+const emailSchema = z.string().trim().min(3).max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Invalid email');
+const codeSchema = z.string().regex(/^\d{6}$/, 'Code must be 6 digits');
+
+export const otpRequestSchema = z.object({ email: emailSchema });
+export const otpVerifySchema = z.object({ email: emailSchema, code: codeSchema });
+export const reauthVerifySchema = z.object({ code: codeSchema, method: z.enum(['email', 'totp']).default('email') });
+
+export const createRequestSchema = z.object({
+  kind: z.enum(['leave', 'late_arrival', 'early_leave', 'makeup']),
+  leave_type: z.enum(['annual', 'sick', 'unpaid', 'comp']).optional(),
+  start_date: isoDateSchema,
+  end_date: isoDateSchema.optional(),
+  half_day: z.enum(['am', 'pm']).nullable().optional(),
+  minutes: z.number().int().optional(),
+  reason: z.string().trim().max(1000).optional(),
+});
+export type CreateRequestBody = z.infer<typeof createRequestSchema>;
+
+export const decisionSchema = z.object({ note: z.string().trim().max(500).optional() });
+export const batchApproveSchema = z.object({ ids: z.array(z.number().int().positive()).min(1).max(100) });
+
+const roleSchema = z.enum(['employee', 'manager', 'hr', 'admin']);
+const optionalText = (max: number) => z.string().trim().max(max).nullable().optional();
+
+export const createUserSchema = z.object({
+  email: emailSchema,
+  full_name: z.string().trim().min(1).max(200),
+  role: roleSchema.default('employee'),
+  dept_id: z.number().int().positive().nullable().optional(),
+  manager_id: z.number().int().positive().nullable().optional(),
+  employee_code: optionalText(50),
+  phone: optionalText(30),
+  hire_date: isoDateSchema.nullable().optional(),
+});
+export type CreateUserBody = z.infer<typeof createUserSchema>;
+
+export const updateUserSchema = z.object({
+  full_name: z.string().trim().min(1).max(200).optional(),
+  role: roleSchema.optional(),
+  status: z.enum(['active', 'inactive']).optional(),
+  dept_id: z.number().int().positive().nullable().optional(),
+  manager_id: z.number().int().positive().nullable().optional(),
+  employee_code: optionalText(50),
+  phone: optionalText(30),
+  hire_date: isoDateSchema.nullable().optional(),
+});
+export type UpdateUserBody = z.infer<typeof updateUserSchema>;
+
+export const createDepartmentSchema = z.object({ name: z.string().trim().min(1).max(100), code: optionalText(20) });
+export const holidaySchema = z.object({ date: isoDateSchema, name: z.string().trim().min(1).max(100) });
+
+export const leavePolicySchema = z.object({
+  effective_from: isoDateSchema,
+  annual_days: z.number().min(0).max(60),
+  seniority_step_years: z.number().int().min(0).max(50),
+  seniority_bonus_days: z.number().min(0).max(30),
+  carry_over_months: z.number().int().min(0).max(24),
+});
+
+export const balanceEntrySchema = z.object({
+  account: z.literal('annual_leave'),
+  year: z.number().int().min(2000).max(2100),
+  kind: z.enum(['opening', 'adjustment']),
+  amount: z
+    .number()
+    .min(-100)
+    .max(100)
+    .refine((n) => Number.isInteger(n * 2), 'Amount must be in half days'),
+  note: z.string().trim().min(1).max(500),
+});
