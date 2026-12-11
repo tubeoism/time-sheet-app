@@ -29,6 +29,12 @@ requestsRoutes.post('/', async (c) => {
 /** "Waiting for me": what this person may decide right now. */
 requestsRoutes.get('/inbox', async (c) => c.json(await requestsRepo.listInbox(c.env, actorOf(c))));
 
+/** Directors: recently approved requests, to revoke one if plans change. */
+requestsRoutes.get('/approved', async (c) => {
+  if (c.get('session').role !== 'director') throw new ApiError(403, 'forbidden', 'Forbidden');
+  return c.json(await requestsRepo.listRecentlyApproved(c.env));
+});
+
 requestsRoutes.get('/balance', async (c) => c.json(await balanceSummary(c.env, c.get('session').sub)));
 
 requestsRoutes.post('/batch-approve', async (c) => {

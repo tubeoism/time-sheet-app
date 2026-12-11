@@ -45,6 +45,15 @@ export async function listInbox(env: Env, actor: { id: number; role: string }): 
   return results.map((r) => ({ ...r, can_decide: Boolean(r.can_decide), can_acknowledge: Boolean(r.can_acknowledge) }));
 }
 
+/** Recently approved requests, newest decision first, for a Director to review or revoke. */
+export async function listRecentlyApproved(env: Env, limit = 50): Promise<RequestItem[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT ${PUBLIC_COLUMNS}, u.full_name AS requester_name, u.email AS requester_email
+     FROM requests r JOIN users u ON u.id = r.user_id WHERE r.status = 'approved' ORDER BY r.decided_at DESC, r.id DESC LIMIT ?`
+  ).bind(limit).all<RequestItem>();
+  return results;
+}
+
 export async function pendingAnnualDays(env: Env, userId: number): Promise<number> {
   const row = await env.DB.prepare(
     "SELECT COALESCE(SUM(days), 0) AS d FROM requests WHERE user_id = ? AND status = 'pending' AND kind = 'leave' AND leave_type = 'annual'"
