@@ -1,0 +1,94 @@
+# Deploying to ts.fc.io.vn
+
+The web app and the API share one hostname so the `SameSite=Lax` session cookie
+is first-party:
+
+| Path | Served by |
+| --- | --- |
+| `https://ts.fc.io.vn/api/*` | Worker `time-sheet-worker-production` (route in `wrangler.toml`, `[env.production]`) |
+| `https://ts.fc.io.vn/*` (everything else) | Cloudflare Pages project `time-sheet-web` (custom domain) |
+
+Production builds of the web app call `/api` on the same origin
+(`apps/web/src/lib/api.ts`); no `VITE_API_URL` is needed.
+
+All commands run from the repo root after `npm ci` (see [prerequisites.md](../prerequisites.md)).
+`W="-c packages/worker/wrangler.toml --env production"` shortens them below.
+
+## 1. Database
+
+```bash
+npx wrangler d1 create time-sheet-prod --location apac
+```
+
+Put the returned `database_id` into **both** `[[d1_databases]]` blocks of
+`packages/worker/wrangler.toml`, commit, then apply the schema:
+
+```bash
+npx wrangler d1 migrations apply time-sheet-prod --remote $W
+```
+
+Do **not** run `packages/worker/src/seed.sql` against production: its accounts
+share a published placeholder password.
+
+## 2. Secrets
+
+Run these yourself. Each pipes a fresh random value straight into Cloudflare, so nobody sees it and nothing needs to be stored elsewhere.
+
+```bash
+openssl rand -base64 48 | npx wrangler secret put JWT_SECRET $W
+openssl rand -base64 32 | npx wrangler secret put TOTP_ENCRYPTION_KEY $W
+```
+
+Changing `TOTP_ENCRYPTION_KEY` later makes every enrolled TOTP unreadable; changing
+`JWT_SECRET` logs everyone out.
+
+## 3. Worker
+
+```bash
+npx wrangler deploy $W
+```
+
+This also registers the route `ts.fc.io.vn/api/*` and the 17:30 UTC
+(00:30 Vietnam) day-close cron. Check: `curl https://ts.fc.io.vn/api/health`
+only answers after step 4 creates the DNS record.
+
+## 4. Web app
+
+```bash
+npx wrangler pages project create time-sheet-web --production-branch main
+npm run build -w web
+npx wrangler pages deploy apps/web/dist --project-name time-sheet-web --branch main
+```
+
+Then in the Cloudflare dashboard: Workers & Pages → `time-sheet-web` → Custom
+domains → add `ts.fc.io.vn`. Cloudflare creates the proxied DNS record.
+
+## 5. First admin and shift
+
+```bash
+npm run bootstrap -w worker            # prompts for email, name, password (hidden)
+npm run bootstrap -w worker -- --apply # same, and runs the SQL on the remote D1
+```
+
+It inserts the standard shift (08:30–17:30, lunch 12:00 for 60 minutes, 15 minutes
+grace, Monday–Friday) if none exists, and one admin. Delete
+`packages/worker/bootstrap-out/` afterwards. First login asks the admin to enrol TOTP.
+
+Until a user-management screen exists, further employees are added with
+`npx wrangler d1 execute time-sheet-prod --remote $W --command "INSERT INTO users ..."`.
+
+## 6. Smoke test
+
+1. `curl -s https://ts.fc.io.vn/api/health` returns JSON.
+2. Log in at `https://ts.fc.io.vn`, enrol TOTP, log out and in again.
+3. Check in and check out; the dashboard shows today's local date and the minutes.
+4. Next morning, `/api/health` reports the previous day as closed.
+
+## Rollback
+
+The database starts empty, so nothing is lost by undoing a deploy:
+
+- Remove the route: delete `[[env.production.routes]]`, `npx wrangler deploy $W`,
+  or delete the Worker in the dashboard.
+- Remove the custom domain from the Pages project.
+- `npx wrangler rollback $W` returns the Worker to its previous version once there is one.

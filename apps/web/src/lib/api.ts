@@ -1,8 +1,11 @@
 
 import axios from 'axios';
 
-// Development URL (default) or Production URL from Env
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8787/api';
+// VITE_API_URL wins when set. Otherwise production builds call the API on the
+// same origin (the Worker is routed at <host>/api/*, so the SameSite=Lax session
+// cookie is first-party); dev talks to `wrangler dev` on :8787.
+const API_URL =
+  import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '/api' : 'http://localhost:8787/api');
 
 export const api = axios.create({
   baseURL: API_URL,
