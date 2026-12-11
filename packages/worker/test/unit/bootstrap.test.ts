@@ -1,7 +1,7 @@
 import { testEnv as env } from '../helpers';
 import { describe, expect, it } from 'vitest';
 import { buildBootstrapSql, validatePassword } from '../../src/domain/bootstrap';
-import { hashPassword, verifyPassword } from '../../src/lib/password';
+import { MAX_ITERATIONS, hashPassword, verifyPassword } from '../../src/lib/password';
 
 async function run(sql: string): Promise<void> {
   const statements = sql
@@ -50,5 +50,31 @@ describe('bootstrap', () => {
     expect(validatePassword('short')).not.toHaveLength(0);
     expect(validatePassword(' padded password ')).not.toHaveLength(0);
     expect(validatePassword('twelve chars')).toHaveLength(0);
+  });
+
+  it('resets the password of an existing admin only when asked', async () => {
+    await run(buildBootstrapSql({ email: 'r@b.co', fullName: 'R', passwordHash: await hashPassword('the first password') }));
+    await run(buildBootstrapSql({ email: 'r@b.co', fullName: 'R', passwordHash: await hashPassword('the second password') }));
+    const first = await env.DB.prepare('SELECT password_hash FROM users').first<{ password_hash: string }>();
+    expect(await verifyPassword('the first password', String(first?.password_hash))).toBe(true);
+
+    await run(buildBootstrapSql({ email: 'r@b.co', fullName: 'R', passwordHash: await hashPassword('the second password'), resetPassword: true }));
+    const second = await env.DB.prepare('SELECT password_hash FROM users').first<{ password_hash: string }>();
+    expect(await verifyPassword('the second password', String(second?.password_hash))).toBe(true);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())?.n).toBe(1);
+  });
+});
+
+describe('password hashing limits', () => {
+  it('stays within the 100,000-iteration PBKDF2 cap of production Workers', async () => {
+    const hash = await hashPassword('a long enough password');
+    expect(Number(hash.split('$')[1])).toBeLessThanOrEqual(100_000);
+    expect(MAX_ITERATIONS).toBe(100_000);
+  });
+
+  it('rejects a stored hash above the cap instead of throwing', async () => {
+    const hash = await hashPassword('a long enough password');
+    const tooMany = hash.replace(/^pbkdf2-sha256\$\d+\$/, 'pbkdf2-sha256$210000$');
+    await expect(verifyPassword('a long enough password', tooMany)).resolves.toBe(false);
   });
 });
