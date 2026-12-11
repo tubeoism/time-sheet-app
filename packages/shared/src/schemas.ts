@@ -78,9 +78,13 @@ export const createRequestSchema = z.object({
 export type CreateRequestBody = z.infer<typeof createRequestSchema>;
 
 export const decisionSchema = z.object({ note: z.string().trim().max(500).optional() });
+export const acknowledgeSchema = z.object({
+  ack: z.enum(['acknowledged', 'disagreed']),
+  note: z.string().trim().max(500).optional(),
+});
 export const batchApproveSchema = z.object({ ids: z.array(z.number().int().positive()).min(1).max(100) });
 
-const roleSchema = z.enum(['employee', 'manager', 'hr', 'admin']);
+const roleSchema = z.enum(['employee', 'manager', 'hr', 'admin', 'director']);
 const optionalText = (max: number) => z.string().trim().max(max).nullable().optional();
 
 export const createUserSchema = z.object({
@@ -108,6 +112,23 @@ export const updateUserSchema = z.object({
 export type UpdateUserBody = z.infer<typeof updateUserSchema>;
 
 export const createDepartmentSchema = z.object({ name: z.string().trim().min(1).max(100), code: optionalText(20) });
+const codeText = z.string().trim().min(1).max(30).transform((s) => s.toUpperCase());
+export const clientSchema = z.object({ code: codeText, name: z.string().trim().min(1).max(200) });
+export const updateClientSchema = z.object({ name: z.string().trim().min(1).max(200).optional(), is_active: z.boolean().optional() });
+export const projectSchema = z.object({
+  code: codeText,
+  name: z.string().trim().min(1).max(200),
+  description: optionalText(1000),
+  client_id: z.number().int().positive().nullable().optional(),
+});
+export const updateProjectSchema = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  description: optionalText(1000),
+  client_id: z.number().int().positive().nullable().optional(),
+  is_active: z.boolean().optional(),
+});
+export const importBodySchema = z.object({ csv: z.string().max(1_000_000) });
+
 export const holidaySchema = z.object({ date: isoDateSchema, name: z.string().trim().min(1).max(100) });
 
 export const leavePolicySchema = z.object({

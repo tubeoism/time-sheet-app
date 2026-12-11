@@ -1,17 +1,18 @@
 import { parse, serialize } from 'cookie';
 import { signJwt, verifyJwt } from './jwt';
+import { isPrivileged } from '../domain/roles';
 
 const SESSION_COOKIE = 'auth_token';
 const PENDING_COOKIE = 'pending_2fa';
 const REAUTH_COOKIE = 'reauth';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
-const PRIVILEGED_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours for admin and HR
+const PRIVILEGED_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours for admin, HR and Director
 const PENDING_TTL_SECONDS = 60 * 5; // 5 minutes
 export const REAUTH_TTL_SECONDS = 60 * 10; // 10 minutes
 
-/** Admin and HR sessions are short: they can change roles, balances and policy. */
+/** Admin, HR and Director sessions are short: they change staff data or decide requests. */
 export function sessionTtlSeconds(role: string): number {
-  return role === 'admin' || role === 'hr' ? PRIVILEGED_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+  return isPrivileged(role) ? PRIVILEGED_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
 }
 
 export interface ReauthPayload extends Record<string, unknown> {

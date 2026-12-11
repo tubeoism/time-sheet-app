@@ -3,6 +3,7 @@ import { ApiError } from '../lib/errors';
 import { getReauth, getSession } from '../lib/session';
 import * as usersRepo from '../db/users.repo';
 import type { AppEnv } from '../types';
+import { isPrivileged } from '../domain/roles';
 
 /**
  * Valid signed session AND the account is still active. The role is taken
@@ -14,10 +15,9 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!session) throw new ApiError(401, 'unauthorized', 'Unauthorized');
   const user = await usersRepo.findById(c.env, session.sub);
   if (!user || user.status !== 'active') throw new ApiError(401, 'unauthorized', 'Unauthorized');
-  // Someone promoted to admin/HR still holds a 7-day cookie from before:
-  // make them sign in again so they get the 12-hour privileged session.
-  const privileged = (r: string) => r === 'admin' || r === 'hr';
-  if (privileged(user.role) && !privileged(session.role)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
+  // Someone promoted to admin/HR/Director still holds a 7-day cookie from
+  // before: make them sign in again so they get the 12-hour privileged session.
+  if (isPrivileged(user.role) && !isPrivileged(session.role)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
   c.set('session', { ...session, role: user.role, email: user.email });
   await next();
 };

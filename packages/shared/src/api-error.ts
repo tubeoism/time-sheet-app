@@ -5,4 +5,6 @@ export interface ApiErrorResponse {
   code?: string;
   /** Correlates with server logs and audit_log.request_id. */
   requestId?: string;
+  /** Row-level problems, e.g. for a CSV import (line 1 is the header). */
+  errors?: { line: number; message: string }[];
 }

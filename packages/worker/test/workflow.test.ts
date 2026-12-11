@@ -106,13 +106,6 @@ describe('email code sign-in', () => {
     expect(sessionCookieFrom(res)).toBeNull();
   });
 
-  it('gives admin and HR a 12-hour session, others 7 days', async () => {
-    await seedUser({ email: 'hr@example.com', role: 'hr' });
-    await post('/api/auth/otp/request', undefined, { email: 'hr@example.com' });
-    const res = await post('/api/auth/otp/verify', undefined, { email: 'hr@example.com', code: codeIn(sent[0]) });
-    expect(res.headers.getSetCookie().find((h) => h.startsWith('auth_token='))).toContain('Max-Age=43200');
-  });
-
   it('confirms a sensitive action with a fresh emailed code', async () => {
     const id = await seedUser({ email: 'e@example.com', role: 'hr' });
     const cookie = await cookieFor(id, 'hr');
@@ -141,44 +134,148 @@ describe('sessions follow the account', () => {
 });
 
 describe('requests and approval', () => {
-  let boss: number, manager: number, staff: number, hr: number;
-  let bossC: string, managerC: string, staffC: string, hrC: string;
+  // Two Directors (final decision), a manager who acknowledges, HR (no longer decides).
+  let director: number, director2: number, manager: number, staff: number, hr: number;
+  let directorC: string, director2C: string, managerC: string, staffC: string, hrC: string;
 
   beforeEach(async () => {
-    boss = await seedUser({ role: 'manager', name: 'Boss' });
-    manager = await seedUser({ role: 'manager', managerId: boss, name: 'Manager' });
+    director = await seedUser({ role: 'director', name: 'Director One' });
+    director2 = await seedUser({ role: 'director', name: 'Director Two' });
+    manager = await seedUser({ role: 'manager', name: 'Manager' });
     staff = await seedUser({ managerId: manager, hireDate: '2020-03-01', name: 'Staff' }); // 13 days in 2026
     hr = await seedUser({ role: 'hr', name: 'HR' });
-    [bossC, managerC, staffC, hrC] = await Promise.all([
-      cookieFor(boss, 'manager'), cookieFor(manager, 'manager'), cookieFor(staff), cookieFor(hr, 'hr'),
+    [directorC, director2C, managerC, staffC, hrC] = await Promise.all([
+      cookieFor(director, 'director'), cookieFor(director2, 'director'), cookieFor(manager, 'manager'), cookieFor(staff), cookieFor(hr, 'hr'),
     ]);
   });
 
   const balance = async (cookie: string) => (await json<{ annual: { available: number; pending: number } }>(await api('/api/requests/balance', { cookie }))).annual;
+  const inboxIds = async (cookie: string) => (await json<{ id: number }[]>(await api('/api/requests/inbox', { cookie }))).map((r) => r.id);
+  const leave = async (cookie: string, start: string, end = start) =>
+    json<{ id: number; days: number; status: string }>(await post('/api/requests', cookie, { kind: 'leave', leave_type: 'annual', start_date: start, end_date: end, reason: 'Family' }));
 
-  it('annual leave: request, manager approves, balance goes down', async () => {
+  it('annual leave: the manager acknowledges, a Director approves, the balance goes down', async () => {
     expect(await balance(staffC)).toMatchObject({ available: 13, pending: 0 });
-    // Mon 21 – Tue 22 Dec = 2 working days
-    const created = await post('/api/requests', staffC, { kind: 'leave', leave_type: 'annual', start_date: '2026-12-21', end_date: '2026-12-22', reason: 'Family' });
-    expect(created.status).toBe(201);
-    const req = await json<{ id: number; days: number; status: string }>(created);
+    const req = await leave(staffC, '2026-12-21', '2026-12-22'); // Mon–Tue = 2 working days
     expect(req).toMatchObject({ days: 2, status: 'pending' });
     expect(await balance(staffC)).toMatchObject({ available: 13, pending: 2 });
 
-    const inbox = await json<{ id: number }[]>(await api('/api/requests/inbox', { cookie: managerC }));
-    expect(inbox.map((r) => r.id)).toEqual([req.id]);
-    expect(await json<unknown[]>(await api('/api/requests/inbox', { cookie: bossC }))).toEqual([]);
-    expect(await json<unknown[]>(await api('/api/requests/inbox', { cookie: hrC }))).toEqual([]);
+    expect(await inboxIds(managerC)).toEqual([req.id]);
+    expect(await inboxIds(directorC)).toEqual([req.id]);
+    expect(await inboxIds(director2C)).toEqual([req.id]);
+    expect(await inboxIds(hrC)).toEqual([]);
 
-    expect((await post(`/api/requests/${req.id}/approve`, staffC)).status).toBe(403); // own request
-    expect((await post(`/api/requests/${req.id}/approve`, bossC)).status).toBe(403); // not the direct manager
-    expect((await post(`/api/requests/${req.id}/approve`, hrC)).status).toBe(403);
+    // Only a Director decides.
+    for (const c of [staffC, managerC, hrC]) expect((await post(`/api/requests/${req.id}/approve`, c)).status).toBe(403);
 
-    const ok = await post(`/api/requests/${req.id}/approve`, managerC, { note: 'OK' });
+    // The manager acknowledges; only the direct manager, only once.
+    expect((await post(`/api/requests/${req.id}/acknowledge`, directorC, { ack: 'acknowledged' })).status).toBe(403);
+    const ack = await post(`/api/requests/${req.id}/acknowledge`, managerC, { ack: 'acknowledged' });
+    expect(ack.status).toBe(200);
+    expect(await json(ack)).toMatchObject({ status: 'pending', manager_ack: 'acknowledged', manager_ack_by: manager });
+    expect((await post(`/api/requests/${req.id}/acknowledge`, managerC, { ack: 'acknowledged' })).status).toBe(409);
+    expect(await inboxIds(managerC)).toEqual([]); // nothing left for the manager to do
+
+    const ok = await post(`/api/requests/${req.id}/approve`, directorC, { note: 'OK' });
     expect(ok.status).toBe(200);
-    expect(await json(ok)).toMatchObject({ status: 'approved', decided_by: manager });
+    expect(await json(ok)).toMatchObject({ status: 'approved', decided_by: director, manager_ack: 'acknowledged' });
     expect(await balance(staffC)).toMatchObject({ available: 11, pending: 0 });
-    expect((await post(`/api/requests/${req.id}/approve`, managerC)).status).toBe(409);
+    expect((await post(`/api/requests/${req.id}/approve`, director2C)).status).toBe(409); // one Director is enough
+  });
+
+  it('a Director need not wait for the manager; the manager cannot acknowledge a decided request', async () => {
+    const req = await leave(staffC, '2026-12-21');
+    expect((await post(`/api/requests/${req.id}/approve`, director2C)).status).toBe(200);
+    expect((await post(`/api/requests/${req.id}/acknowledge`, managerC, { ack: 'acknowledged' })).status).toBe(409);
+  });
+
+  it('a manager who disagrees must say why; the Director still decides', async () => {
+    const req = await leave(staffC, '2026-12-21');
+    const noReason = await post(`/api/requests/${req.id}/acknowledge`, managerC, { ack: 'disagreed' });
+    expect(noReason.status).toBe(400);
+    const res = await post(`/api/requests/${req.id}/acknowledge`, managerC, { ack: 'disagreed', note: 'Release week' });
+    expect(await json(res)).toMatchObject({ manager_ack: 'disagreed', manager_ack_note: 'Release week' });
+    expect((await post(`/api/requests/${req.id}/approve`, directorC)).status).toBe(200);
+  });
+
+  it('rejecting needs a reason, which is kept with the request and in the audit log', async () => {
+    const req = await leave(staffC, '2026-12-21');
+    const blank = await post(`/api/requests/${req.id}/reject`, directorC, { note: '   ' });
+    expect(blank.status).toBe(400);
+    expect((await post(`/api/requests/${req.id}/reject`, directorC, {})).status).toBe(400);
+    const res = await post(`/api/requests/${req.id}/reject`, directorC, { note: 'Year-end closing' });
+    expect(await json(res)).toMatchObject({ status: 'rejected', decision_note: 'Year-end closing' });
+    const row = await testEnv.DB.prepare("SELECT after_json FROM audit_log WHERE action = 'request_rejected'").first<{ after_json: string }>();
+    expect(JSON.parse(row!.after_json)).toMatchObject({ status: 'rejected', note: 'Year-end closing' });
+  });
+
+  it("a Director's own request goes to the other Director", async () => {
+    const own = await json<{ id: number }>(await post('/api/requests', directorC, { kind: 'early_leave', start_date: '2026-12-16', minutes: 30 }));
+    expect(await inboxIds(directorC)).toEqual([]);
+    expect(await inboxIds(director2C)).toEqual([own.id]);
+    expect((await post(`/api/requests/${own.id}/approve`, directorC)).status).toBe(403);
+    expect((await post(`/api/requests/${own.id}/approve`, director2C)).status).toBe(200);
+  });
+
+  it('people with no manager go straight to a Director', async () => {
+    const lone = await seedUser({ name: 'Lone' });
+    const r = await json<{ id: number }>(await post('/api/requests', await cookieFor(lone), { kind: 'early_leave', start_date: '2026-12-16', minutes: 30 }));
+    expect(await inboxIds(managerC)).toEqual([]);
+    expect(await inboxIds(directorC)).toEqual([r.id]);
+    expect((await post(`/api/requests/${r.id}/acknowledge`, managerC, { ack: 'acknowledged' })).status).toBe(403);
+    expect((await post(`/api/requests/${r.id}/approve`, directorC)).status).toBe(200);
+  });
+
+  it('the requester cancels a pending request; an approved one only a Director can revoke, with a fresh check', async () => {
+    const r1 = await leave(staffC, '2026-12-21');
+    expect(await json(await post(`/api/requests/${r1.id}/cancel`, staffC))).toMatchObject({ status: 'cancelled' });
+
+    const r2 = await leave(staffC, '2026-12-22', '2026-12-23');
+    await post(`/api/requests/${r2.id}/approve`, directorC);
+    expect(await balance(staffC)).toMatchObject({ available: 11 });
+    expect((await post(`/api/requests/${r2.id}/cancel`, staffC)).status).toBe(409);
+    for (const c of [managerC, hrC]) {
+      expect((await post(`/api/requests/${r2.id}/revoke`, both(c, await reauthCookieFor(c === managerC ? manager : hr)), { note: 'x' })).status).toBe(403);
+    }
+    const noCheck = await post(`/api/requests/${r2.id}/revoke`, director2C, { note: 'Plans changed' });
+    expect(await json(noCheck)).toMatchObject({ code: 'reauth_required' });
+    expect((await post(`/api/requests/${r2.id}/revoke`, both(director2C, await reauthCookieFor(director2)), {})).status).toBe(400);
+
+    const revoked = await post(`/api/requests/${r2.id}/revoke`, both(director2C, await reauthCookieFor(director2)), { note: 'Plans changed' });
+    expect(await json(revoked)).toMatchObject({ status: 'cancelled' });
+    expect(await balance(staffC)).toMatchObject({ available: 13 });
+    const { results } = await testEnv.DB.prepare('SELECT kind, amount FROM balance_ledger WHERE request_id = ? ORDER BY id').bind(r2.id).all();
+    expect(results).toEqual([{ kind: 'request', amount: -2 }, { kind: 'reversal', amount: 2 }]);
+  });
+
+  it('a late arrival reported more than 3 working days later is flagged, and still decided by a Director', async () => {
+    const late = await json<{ id: number; needs_hr: number }>(await post('/api/requests', staffC, { kind: 'late_arrival', start_date: '2026-12-10', minutes: 20 }));
+    expect(late.needs_hr).toBe(1); // Thu 10 -> Wed 16 is 4 working days
+    expect(await inboxIds(managerC)).toEqual([late.id]);
+    expect(await inboxIds(hrC)).toEqual([]);
+    expect((await post(`/api/requests/${late.id}/approve`, directorC)).status).toBe(200);
+    const recent = await json<{ needs_hr: number }>(await post('/api/requests', staffC, { kind: 'late_arrival', start_date: '2026-12-11', minutes: 20 }));
+    expect(recent.needs_hr).toBe(0);
+  });
+
+  it('a Director batch-approves late/early requests of 60 minutes or less; a manager cannot', async () => {
+    const a = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'late_arrival', start_date: '2026-12-15', minutes: 30 }));
+    const b = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'early_leave', start_date: '2026-12-16', minutes: 90 }));
+    const c = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'leave', leave_type: 'sick', start_date: '2026-12-17' }));
+    const byManager = await json<{ approved: number[] }>(await post('/api/requests/batch-approve', managerC, { ids: [a.id] }));
+    expect(byManager.approved).toEqual([]);
+    const res = await json<{ approved: number[]; skipped: { id: number; reason: string }[] }>(
+      await post('/api/requests/batch-approve', directorC, { ids: [a.id, b.id, c.id] })
+    );
+    expect(res.approved).toEqual([a.id]);
+    expect(res.skipped).toEqual([{ id: b.id, reason: 'not_batchable' }, { id: c.id, reason: 'not_batchable' }]);
+  });
+
+  it('approved make-up time is credited to the month it was worked', async () => {
+    const m = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'makeup', start_date: '2026-12-15', minutes: 45 }));
+    await post(`/api/requests/${m.id}/approve`, directorC);
+    const b = await json<{ makeup_minutes_this_month: number }>(await api('/api/requests/balance', { cookie: staffC }));
+    expect(b.makeup_minutes_this_month).toBe(45);
   });
 
   it('refuses annual leave beyond the balance, counting pending requests', async () => {
@@ -201,61 +298,6 @@ describe('requests and approval', () => {
     expect(res.days).toBe(4);
   });
 
-  it('the requester cancels a pending request; an approved one only HR can revoke, with a fresh check', async () => {
-    const r1 = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'leave', leave_type: 'annual', start_date: '2026-12-21', end_date: '2026-12-21' }));
-    expect(await json(await post(`/api/requests/${r1.id}/cancel`, staffC))).toMatchObject({ status: 'cancelled' });
-
-    const r2 = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'leave', leave_type: 'annual', start_date: '2026-12-22', end_date: '2026-12-23' }));
-    await post(`/api/requests/${r2.id}/approve`, managerC);
-    expect(await balance(staffC)).toMatchObject({ available: 11 });
-    expect((await post(`/api/requests/${r2.id}/cancel`, staffC)).status).toBe(409);
-    expect((await post(`/api/requests/${r2.id}/revoke`, managerC, { note: 'x' })).status).toBe(403);
-    const noCheck = await post(`/api/requests/${r2.id}/revoke`, hrC, { note: 'Plans changed' });
-    expect(await json(noCheck)).toMatchObject({ code: 'reauth_required' });
-
-    const revoked = await post(`/api/requests/${r2.id}/revoke`, both(hrC, await reauthCookieFor(hr)), { note: 'Plans changed' });
-    expect(await json(revoked)).toMatchObject({ status: 'cancelled' });
-    expect(await balance(staffC)).toMatchObject({ available: 13 });
-    const { results } = await testEnv.DB.prepare('SELECT kind, amount FROM balance_ledger WHERE request_id = ? ORDER BY id').bind(r2.id).all();
-    expect(results).toEqual([{ kind: 'request', amount: -2 }, { kind: 'reversal', amount: 2 }]);
-  });
-
-  it('a late arrival older than 3 working days goes to HR, not the manager', async () => {
-    const late = await json<{ id: number; needs_hr: number }>(await post('/api/requests', staffC, { kind: 'late_arrival', start_date: '2026-12-10', minutes: 20 }));
-    expect(late.needs_hr).toBe(1); // Thu 10 -> Wed 16 is 4 working days
-    expect((await post(`/api/requests/${late.id}/approve`, managerC)).status).toBe(403);
-    expect((await json<{ id: number }[]>(await api('/api/requests/inbox', { cookie: hrC }))).map((r) => r.id)).toEqual([late.id]);
-    expect((await post(`/api/requests/${late.id}/approve`, hrC)).status).toBe(200);
-    const recent = await json<{ needs_hr: number }>(await post('/api/requests', staffC, { kind: 'late_arrival', start_date: '2026-12-11', minutes: 20 }));
-    expect(recent.needs_hr).toBe(0);
-  });
-
-  it('HR decides for people with no manager, but never their own', async () => {
-    const lone = await seedUser({ name: 'Lone' });
-    const r = await json<{ id: number }>(await post('/api/requests', await cookieFor(lone), { kind: 'early_leave', start_date: '2026-12-16', minutes: 30 }));
-    expect((await post(`/api/requests/${r.id}/approve`, hrC)).status).toBe(200);
-    const own = await json<{ id: number }>(await post('/api/requests', hrC, { kind: 'early_leave', start_date: '2026-12-16', minutes: 30 }));
-    expect((await post(`/api/requests/${own.id}/approve`, hrC)).status).toBe(403);
-  });
-
-  it('batch approval takes only late/early requests of 60 minutes or less', async () => {
-    const a = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'late_arrival', start_date: '2026-12-15', minutes: 30 }));
-    const b = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'early_leave', start_date: '2026-12-16', minutes: 90 }));
-    const c = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'leave', leave_type: 'sick', start_date: '2026-12-17' }));
-    const res = await json<{ approved: number[]; skipped: { id: number; reason: string }[] }>(
-      await post('/api/requests/batch-approve', managerC, { ids: [a.id, b.id, c.id] })
-    );
-    expect(res.approved).toEqual([a.id]);
-    expect(res.skipped).toEqual([{ id: b.id, reason: 'not_batchable' }, { id: c.id, reason: 'not_batchable' }]);
-  });
-
-  it('approved make-up time is credited to the month it was worked', async () => {
-    const m = await json<{ id: number }>(await post('/api/requests', staffC, { kind: 'makeup', start_date: '2026-12-15', minutes: 45 }));
-    await post(`/api/requests/${m.id}/approve`, managerC);
-    const b = await json<{ makeup_minutes_this_month: number }>(await api('/api/requests/balance', { cookie: staffC }));
-    expect(b.makeup_minutes_this_month).toBe(45);
-  });
-
   it('records where a request came from', async () => {
     const r = await json<{ id: number }>(
       await api('/api/requests', { method: 'POST', cookie: staffC, body: JSON.stringify({ kind: 'late_arrival', start_date: '2026-12-16', minutes: 10 }), headers: { 'CF-Connecting-IP': '198.51.100.4', 'User-Agent': 'phone' } })
@@ -273,7 +315,7 @@ describe('requests and approval', () => {
   it('HR enters an opening balance with a fresh check; it replaces the computed days', async () => {
     const entry = { account: 'annual_leave', year: 2026, kind: 'opening', amount: 4.5, note: 'From the old spreadsheet' };
     expect((await post(`/api/admin/users/${staff}/balance-entries`, hrC, entry)).status).toBe(403);
-    expect((await post(`/api/admin/users/${staff}/balance-entries`, both(await cookieFor(boss, 'manager'), await reauthCookieFor(boss)), entry)).status).toBe(403);
+    expect((await post(`/api/admin/users/${staff}/balance-entries`, both(directorC, await reauthCookieFor(director)), entry)).status).toBe(403);
     const res = await post(`/api/admin/users/${staff}/balance-entries`, both(hrC, await reauthCookieFor(hr)), entry);
     expect(res.status).toBe(201);
     expect(await balance(staffC)).toMatchObject({ available: 4.5 });
@@ -336,34 +378,210 @@ describe('staff management', () => {
   });
 });
 
+describe('Directors see the staff list but do not edit it', () => {
+  it('a Director reads staff, departments and holidays; writes are refused', async () => {
+    const d = await seedUser({ role: 'director' });
+    const dC = await cookieFor(d, 'director');
+    const target = await seedUser();
+    for (const path of ['/api/admin/users', '/api/admin/departments', '/api/admin/holidays', '/api/admin/leave-policies', `/api/admin/users/${target}/balance`, '/api/admin/clients', '/api/admin/projects']) {
+      expect((await api(path, { cookie: dC })).status, path).toBe(200);
+    }
+    const withCheck = both(dC, await reauthCookieFor(d));
+    expect((await post('/api/admin/users', withCheck, { email: 'x@example.com', full_name: 'X' })).status).toBe(403);
+    expect((await api(`/api/admin/users/${target}`, { method: 'PATCH', cookie: withCheck, body: JSON.stringify({ full_name: 'Y' }) })).status).toBe(403);
+    expect((await post('/api/admin/departments', withCheck, { name: 'D' })).status).toBe(403);
+    expect((await post('/api/admin/holidays', withCheck, { date: '2027-01-01', name: 'N' })).status).toBe(403);
+    expect((await post('/api/admin/clients', withCheck, { code: 'C', name: 'C' })).status).toBe(403);
+    expect((await post('/api/admin/import/users?dry_run=1', withCheck, { csv: 'email,full_name\n' })).status).toBe(403);
+    // A plain employee sees none of it.
+    expect((await api('/api/admin/users', { cookie: await cookieFor(target) })).status).toBe(403);
+  });
+
+  it('only admin makes someone a Director, with a fresh check', async () => {
+    const admin = await seedUser({ role: 'admin' });
+    const target = await seedUser();
+    const res = await api(`/api/admin/users/${target}`, { method: 'PATCH', cookie: both(await cookieFor(admin, 'admin'), await reauthCookieFor(admin)), body: JSON.stringify({ role: 'director' }) });
+    expect(await json(res)).toMatchObject({ role: 'director' });
+  });
+
+  it('the staff list shows the approved leave balance, and pending days separately', async () => {
+    const hr = await seedUser({ role: 'hr' });
+    const d = await seedUser({ role: 'director' });
+    const staff = await seedUser({ hireDate: '2020-03-01' }); // 13 days in 2026
+    const c = await cookieFor(staff);
+    const a = await json<{ id: number }>(await post('/api/requests', c, { kind: 'leave', leave_type: 'annual', start_date: '2026-12-21', end_date: '2026-12-22' }));
+    await post(`/api/requests/${a.id}/approve`, await cookieFor(d, 'director'));
+    await post('/api/requests', c, { kind: 'leave', leave_type: 'annual', start_date: '2026-12-28' });
+    const list = await json<{ id: number; leave: { available: number; pending: number } }[]>(await api('/api/admin/users', { cookie: await cookieFor(hr, 'hr') }));
+    expect(list.find((u) => u.id === staff)!.leave).toEqual({ available: 11, pending: 1 });
+  });
+});
+
+describe('authenticator for admin, HR and Directors', () => {
+  it('after the email code, admin, HR and Directors without an authenticator must set one up; employees go straight in', async () => {
+    for (const role of ['admin', 'hr', 'director']) {
+      sent = [];
+      const email = `${role}@example.com`;
+      await seedUser({ email, role });
+      await post('/api/auth/otp/request', undefined, { email });
+      const res = await post('/api/auth/otp/verify', undefined, { email, code: codeIn(sent[0]) });
+      expect(await json(res), role).toEqual({ status: 'totp_enrollment_required' });
+      expect(sessionCookieFrom(res)).toBeNull();
+      expect(res.headers.getSetCookie().some((h) => h.startsWith('pending_2fa='))).toBe(true);
+    }
+    sent = [];
+    await seedUser({ email: 'emp@example.com' });
+    await post('/api/auth/otp/request', undefined, { email: 'emp@example.com' });
+    const res = await post('/api/auth/otp/verify', undefined, { email: 'emp@example.com', code: codeIn(sent[0]) });
+    expect(res.headers.getSetCookie().find((h) => h.startsWith('auth_token='))).toContain('Max-Age=604800');
+  });
+
+  it('someone made a Director must sign in again', async () => {
+    const id = await seedUser({ role: 'manager' });
+    const cookie = await cookieFor(id, 'manager');
+    await testEnv.DB.prepare("UPDATE users SET role = 'director' WHERE id = ?").bind(id).run();
+    expect((await api('/api/requests', { cookie })).status).toBe(401);
+  });
+});
+
+describe('clients and projects', () => {
+  it('HR adds a client and a project under it; projects list their client', async () => {
+    const hr = await seedUser({ role: 'hr' });
+    const hrC = await cookieFor(hr, 'hr');
+    const client = await post('/api/admin/clients', hrC, { code: 'acme', name: 'Acme Corp' });
+    expect(client.status).toBe(201);
+    const cl = await json<{ id: number; code: string }>(client);
+    expect(cl.code).toBe('ACME');
+    expect((await post('/api/admin/clients', hrC, { code: 'ACME', name: 'Again' })).status).toBe(409);
+
+    const project = await post('/api/admin/projects', hrC, { code: 'P-1', name: 'Website', client_id: cl.id });
+    expect(project.status).toBe(201);
+    const p = await json<{ id: number }>(project);
+    expect((await post('/api/admin/projects', hrC, { code: 'P-2', name: 'X', client_id: 9999 })).status).toBe(400);
+
+    const listed = await json<{ id: number; client_code: string | null; client_name: string | null }[]>(await api('/api/admin/projects', { cookie: hrC }));
+    expect(listed).toEqual([expect.objectContaining({ id: p.id, code: 'P-1', client_code: 'ACME', client_name: 'Acme Corp', is_active: 1 })]);
+
+    const off = await api(`/api/admin/projects/${p.id}`, { method: 'PATCH', cookie: hrC, body: JSON.stringify({ is_active: false }) });
+    expect(await json(off)).toMatchObject({ is_active: 0 });
+    expect(await json<unknown[]>(await api('/api/projects', { cookie: hrC }))).toEqual([]);
+  });
+});
+
+describe('CSV import', () => {
+  let hr: number, hrC: string;
+  beforeEach(async () => {
+    hr = await seedUser({ role: 'hr', email: 'hr@example.com' });
+    hrC = await cookieFor(hr, 'hr');
+  });
+  const importCsv = (entity: string, csv: string, dryRun: boolean) =>
+    post(`/api/admin/import/${entity}${dryRun ? '?dry_run=1' : ''}`, hrC, { csv });
+
+  it('offers a template for each kind of file', async () => {
+    const res = await api('/api/admin/import/users/template', { cookie: hrC });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toContain('text/csv');
+    expect((await res.text()).split('\r\n')[0]).toBe('\uFEFFemail,full_name,employee_code,phone,hire_date,department_code,manager_email,role');
+    expect((await api('/api/admin/import/nope/template', { cookie: hrC })).status).toBe(404);
+  });
+
+  it('previews first and writes nothing, then imports; a second run updates instead of duplicating', async () => {
+    const csv = 'code,name\nIT,Information Technology\nHR,Human Resources\n';
+    const preview = await json<{ dry_run: boolean; created: number; updated: number; rows: unknown[] }>(await importCsv('departments', csv, true));
+    expect(preview).toMatchObject({ dry_run: true, created: 2, updated: 0 });
+    expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM departments').first()).toEqual({ n: 0 });
+
+    expect(await json(await importCsv('departments', csv, false))).toMatchObject({ dry_run: false, created: 2, updated: 0 });
+    expect(await json(await importCsv('departments', 'code,name\nit,IT Department\n', false))).toMatchObject({ created: 0, updated: 1 });
+    const { results } = await testEnv.DB.prepare('SELECT code, name FROM departments ORDER BY code').all();
+    expect(results).toEqual([{ code: 'HR', name: 'Human Resources' }, { code: 'IT', name: 'IT Department' }]);
+    const audit = await testEnv.DB.prepare("SELECT after_json FROM audit_log WHERE action = 'import_departments' ORDER BY id").all<{ after_json: string }>();
+    expect(audit.results.map((r) => JSON.parse(r.after_json))).toEqual([
+      expect.objectContaining({ created: 2, updated: 0 }), expect.objectContaining({ created: 0, updated: 1 }),
+    ]);
+  });
+
+  it('any error in the file stops the whole import', async () => {
+    const res = await importCsv('departments', 'code,name\nIT,IT\n,Missing code\n', false);
+    expect(res.status).toBe(400);
+    expect(await json(res)).toMatchObject({ code: 'import_invalid', errors: [{ line: 3 }] });
+    expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM departments').first()).toEqual({ n: 0 });
+  });
+
+  it('imports clients, then projects under them', async () => {
+    await importCsv('clients', 'code,name\nACME,Acme Corp\n', false);
+    const res = await json<{ created: number }>(await importCsv('projects', 'code,name,client_code,description,active\nP1,Website,acme,Site,yes\nP2,App,ACME,,no\n', false));
+    expect(res.created).toBe(2);
+    const { results } = await testEnv.DB.prepare('SELECT p.code, p.is_active, c.code AS client FROM projects p JOIN clients c ON c.id = p.client_id ORDER BY p.code').all();
+    expect(results).toEqual([{ code: 'P1', is_active: 1, client: 'ACME' }, { code: 'P2', is_active: 0, client: 'ACME' }]);
+  });
+
+  it('imports staff with department and manager; existing people keep their role', async () => {
+    await importCsv('departments', 'code,name\nIT,IT\n', false);
+    const boss = await seedUser({ email: 'boss@example.com', role: 'director' });
+    const csv = [
+      'email,full_name,employee_code,phone,hire_date,department_code,manager_email,role',
+      'lan@example.com,Lan,E01,0901,2024-05-02,IT,minh@example.com,',
+      'minh@example.com,Minh,E02,,2021-01-04,IT,boss@example.com,manager',
+      'BOSS@example.com,Boss Renamed,,,,,,',
+    ].join('\n');
+    const preview = await json<{ created: number; updated: number }>(await importCsv('users', csv, true));
+    expect(preview).toMatchObject({ created: 2, updated: 1 });
+    expect(await json(await importCsv('users', csv, false))).toMatchObject({ created: 2, updated: 1 });
+
+    const lan = await testEnv.DB.prepare("SELECT u.full_name, u.role, u.hire_date, u.phone, u.employee_code, d.code AS dept, m.email AS manager FROM users u LEFT JOIN departments d ON d.id = u.dept_id LEFT JOIN users m ON m.id = u.manager_id WHERE u.email = 'lan@example.com'").first();
+    expect(lan).toEqual({ full_name: 'Lan', role: 'employee', hire_date: '2024-05-02', phone: '0901', employee_code: 'E01', dept: 'IT', manager: 'minh@example.com' });
+    const minh = await testEnv.DB.prepare("SELECT role, manager_id FROM users WHERE email = 'minh@example.com'").first();
+    expect(minh).toEqual({ role: 'manager', manager_id: boss });
+    expect(await testEnv.DB.prepare('SELECT full_name, role FROM users WHERE id = ?').bind(boss).first()).toEqual({ full_name: 'Boss Renamed', role: 'director' });
+  });
+
+  it('refuses to give admin, HR or Director through a file', async () => {
+    const res = await importCsv('users', 'email,full_name,role\nx@example.com,X,director\n', true);
+    expect(res.status).toBe(400);
+    expect(await json(res)).toMatchObject({ errors: [{ line: 2, message: expect.stringMatching(/cannot be set by import/) }] });
+  });
+});
+
 describe('approval reminders', () => {
-  it('sends one digest per approver, escalates after 2 working days, and never approves', async () => {
-    const boss = await seedUser({ role: 'manager', email: 'boss@example.com' });
-    const manager = await seedUser({ role: 'manager', managerId: boss, email: 'mgr@example.com' });
+  it('managers are reminded of what to acknowledge, Directors of everything to decide; overdue ones are marked; nothing is approved', async () => {
+    const d1 = await seedUser({ role: 'director', email: 'd1@example.com' });
+    await seedUser({ role: 'director', email: 'd2@example.com' });
+    const manager = await seedUser({ role: 'manager', email: 'mgr@example.com' });
     const staff = await seedUser({ managerId: manager, name: 'Staff' });
     vi.setSystemTime(new Date('2026-12-14T03:00:00Z')); // Mon
-    await post('/api/requests', await cookieFor(staff), { kind: 'late_arrival', start_date: '2026-12-14', minutes: 10 });
+    const r = await json<{ id: number }>(await post('/api/requests', await cookieFor(staff), { kind: 'late_arrival', start_date: '2026-12-14', minutes: 10 }));
+    const own = await json<{ id: number }>(await post('/api/requests', await cookieFor(d1, 'director'), { kind: 'early_leave', start_date: '2026-12-14', minutes: 30 }));
 
     const tue = await sendApprovalReminders(testEnv, Date.parse('2026-12-15T01:30:00Z'));
-    expect(tue).toMatchObject({ digests: 1, escalations: 0 });
-    expect(sent.map((m) => m.to)).toEqual(['mgr@example.com']);
-    expect(sent[0].text).toContain('Staff: Late arrival, 2026-12-14, 10 min');
+    expect(tue).toMatchObject({ digests: 3, overdue: 0 });
+    expect(sent.map((m) => m.to).sort()).toEqual(['d1@example.com', 'd2@example.com', 'mgr@example.com']);
+    const mail = (to: string) => sent.find((m) => m.to === to)!.text;
+    expect(mail('mgr@example.com')).toContain('Staff: Late arrival, 2026-12-14, 10 min');
+    expect(mail('d1@example.com')).toContain('Staff: Late arrival');
+    expect(mail('d1@example.com')).not.toContain('Early leave'); // their own request goes to the other Director
+    expect(mail('d2@example.com')).toContain('Early leave');
+    void own;
 
+    await post(`/api/requests/${r.id}/acknowledge`, await cookieFor(manager, 'manager'), { ack: 'acknowledged' });
     sent = [];
     const wed = await sendApprovalReminders(testEnv, Date.parse('2026-12-16T01:30:00Z'));
-    expect(wed).toMatchObject({ digests: 1, escalations: 1 });
-    expect(sent.map((m) => m.to).sort()).toEqual(['boss@example.com', 'mgr@example.com']);
+    expect(wed).toMatchObject({ digests: 2, overdue: 2 });
+    expect(sent.map((m) => m.to).sort()).toEqual(['d1@example.com', 'd2@example.com']);
+    expect(mail('d1@example.com')).toContain('waiting 2+ working days');
+    expect(mail('d1@example.com')).toContain('manager acknowledged');
 
     sent = [];
-    expect(await sendApprovalReminders(testEnv, Date.parse('2026-12-16T01:35:00Z'))).toMatchObject({ digests: 0, escalations: 0 });
+    expect(await sendApprovalReminders(testEnv, Date.parse('2026-12-16T01:35:00Z'))).toMatchObject({ digests: 0 });
     expect(sent).toHaveLength(0);
 
     expect(await sendApprovalReminders(testEnv, Date.parse('2026-12-19T01:30:00Z'))).toMatchObject({ skipped: 'not_working_day' });
-    const status = await testEnv.DB.prepare('SELECT status FROM requests').first();
-    expect(status).toEqual({ status: 'pending' });
+    const { results } = await testEnv.DB.prepare('SELECT DISTINCT status FROM requests').all();
+    expect(results).toEqual([{ status: 'pending' }]);
   });
 
   it('sends nothing when nothing is waiting', async () => {
+    await seedUser({ role: 'director' });
     expect(await sendApprovalReminders(testEnv, Date.parse('2026-12-16T01:30:00Z'))).toMatchObject({ digests: 0 });
     expect(sent).toHaveLength(0);
   });
@@ -371,11 +589,11 @@ describe('approval reminders', () => {
 
 describe('closing a day with leave and holidays', () => {
   it('approved full-day leave is recorded as leave, and a holiday creates no absences', async () => {
-    const manager = await seedUser({ role: 'manager' });
-    const staff = await seedUser({ managerId: manager });
+    const director = await seedUser({ role: 'director' });
+    const staff = await seedUser({ managerId: director });
     const other = await seedUser();
     const r = await json<{ id: number }>(await post('/api/requests', await cookieFor(staff), { kind: 'leave', leave_type: 'sick', start_date: '2026-12-15' }));
-    await post(`/api/requests/${r.id}/approve`, await cookieFor(manager, 'manager'));
+    await post(`/api/requests/${r.id}/approve`, await cookieFor(director, 'director'));
     const res = await closeDay(testEnv, '2026-12-15');
     expect(res).toMatchObject({ leaveCreated: 1, absentCreated: 2 });
     const row = await testEnv.DB.prepare("SELECT status FROM attendance_days WHERE user_id = ? AND date = '2026-12-15'").bind(staff).first();

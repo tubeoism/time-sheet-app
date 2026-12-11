@@ -34,3 +34,29 @@ export async function balanceSummary(env: Env, userId: number, now: string = now
     makeup_minutes_this_month: makeup.filter((e) => e.bucket === month).reduce((s, e) => s + e.amount, 0),
   };
 }
+
+/**
+ * Annual leave for everyone at once, for the staff list: approved days usable
+ * today, and days held by pending requests. A few queries, whatever the size.
+ */
+export async function leaveOverview(
+  env: Env,
+  users: { id: number; hire_date: string | null }[],
+  now: string = nowIso()
+): Promise<Map<number, { available: number; pending: number }>> {
+  const today = workDateOf(now);
+  const year = Number(today.slice(0, 4));
+  const [policies, ledger, pending] = await Promise.all([
+    policyRepo.listPolicies(env),
+    ledgerRepo.listAllForAccount(env, 'annual_leave'),
+    requestsRepo.pendingAnnualDaysByUser(env),
+  ]);
+  const byUser = new Map<number, ledgerRepo.LedgerRow[]>();
+  for (const e of ledger) byUser.set(e.user_id, [...(byUser.get(e.user_id) ?? []), e]);
+  const out = new Map<number, { available: number; pending: number }>();
+  for (const u of users) {
+    const buckets = buildLeaveBuckets({ policies, hireDate: u.hire_date, ledger: byUser.get(u.id) ?? [], throughYear: year });
+    out.set(u.id, { available: availableOn(buckets, today), pending: pending.get(u.id) ?? 0 });
+  }
+  return out;
+}

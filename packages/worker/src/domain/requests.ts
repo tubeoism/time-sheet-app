@@ -4,12 +4,13 @@ import { addDays } from '../lib/time';
 export type RequestKind = 'leave' | 'late_arrival' | 'early_leave' | 'makeup';
 export type RequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 export type RequestAction = 'approve' | 'reject' | 'cancel';
-/** requester = owner of the request; approver = whoever canDecide() allows; hr = an HR user. */
-export type ActingAs = 'requester' | 'approver' | 'hr';
+/** requester = owner of the request; director = a Director deciding someone else's request. */
+export type ActingAs = 'requester' | 'director';
+export type ManagerAck = 'acknowledged' | 'disagreed';
 
-/** Late/early requests older than this many working days go to HR. */
+/** Late/early requests filed more than this many working days after the day are flagged. */
 export const RETRO_WINDOW_WORKING_DAYS = 3;
-/** Reminders escalate after a request has waited this many working days. */
+/** Reminders flag a request that has waited this many working days. */
 export const ESCALATE_AFTER_WORKING_DAYS = 2;
 export const BATCH_MAX_MINUTES = 60;
 export const MAX_LATE_EARLY_MINUTES = 240;
@@ -17,29 +18,48 @@ export const MAX_MAKEUP_MINUTES = 480;
 export const MAX_DAYS_AHEAD = 30;
 
 /**
- * One level of approval. The direct manager decides; HR decides when the
- * requester has no manager or the request is flagged for HR. Nobody decides
- * their own request. Admin configures the system and does not approve.
+ * Two steps. The requester's direct manager acknowledges (or records that they
+ * disagree, with a reason); a Director makes the final decision, and need not
+ * wait for the manager. One Director is enough. Nobody decides their own
+ * request, so a Director's request goes to the other Director.
  */
-export function canDecide(
+export function canDecide(actor: { id: number; role: string }, req: { user_id: number }): boolean {
+  return actor.role === 'director' && actor.id !== req.user_id;
+}
+
+export function needsAcknowledgement(requester: { manager_id: number | null }): boolean {
+  return requester.manager_id !== null && requester.manager_id !== undefined;
+}
+
+export function canAcknowledge(
   actor: { id: number; role: string },
-  req: { user_id: number; needs_hr: number | boolean },
+  req: { user_id: number; status: string; manager_ack: string | null },
   requester: { manager_id: number | null }
 ): boolean {
+  if (req.status !== 'pending' || req.manager_ack) return false;
   if (actor.id === req.user_id) return false;
-  if (req.needs_hr) return actor.role === 'hr';
-  if (requester.manager_id !== null && requester.manager_id !== undefined) return actor.id === requester.manager_id;
-  return actor.role === 'hr';
+  return needsAcknowledgement(requester) && requester.manager_id === actor.id;
+}
+
+const blank = (s: string | null | undefined) => !s || !s.trim();
+
+/** A rejection must say why, for later disputes. */
+export function decisionNoteProblem(action: 'approve' | 'reject', note: string | null | undefined): string | null {
+  return action === 'reject' && blank(note) ? 'A reason is required to reject a request' : null;
+}
+
+export function acknowledgeNoteProblem(ack: ManagerAck, note: string | null | undefined): string | null {
+  return ack === 'disagreed' && blank(note) ? 'A reason is required when you disagree' : null;
 }
 
 export function nextStatus(current: RequestStatus, action: RequestAction, as: ActingAs): RequestStatus | null {
   if (current === 'pending') {
-    if (action === 'approve' && as === 'approver') return 'approved';
-    if (action === 'reject' && as === 'approver') return 'rejected';
+    if (action === 'approve' && as === 'director') return 'approved';
+    if (action === 'reject' && as === 'director') return 'rejected';
     if (action === 'cancel' && as === 'requester') return 'cancelled';
     return null;
   }
-  if (current === 'approved' && action === 'cancel' && as === 'hr') return 'cancelled';
+  if (current === 'approved' && action === 'cancel' && as === 'director') return 'cancelled';
   return null;
 }
 
@@ -57,7 +77,8 @@ export function workingDaysAfter(from: string, to: string, isWorkingDay: (d: str
   return n;
 }
 
-export function needsHrDecision(
+/** Kept in requests.needs_hr (name from P1) as an informational flag. */
+export function isLateReport(
   kind: RequestKind,
   workDate: string,
   today: string,

@@ -7,7 +7,7 @@ import type { AppEnv } from '../types';
 export const onError: ErrorHandler<AppEnv> = (err, c) => {
   const requestId = c.get('requestId');
   if (err instanceof ApiError) {
-    const body: ApiErrorResponse = { error: err.message, code: err.code, requestId };
+    const body: ApiErrorResponse = { error: err.message, code: err.code, requestId, ...(err.errors ? { errors: err.errors } : {}) };
     return c.json(body, err.status);
   }
   if (err instanceof HTTPException) {

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { batchApproveSchema, createRequestSchema, decisionSchema } from '@time-sheet/shared';
+import { acknowledgeSchema, batchApproveSchema, createRequestSchema, decisionSchema } from '@time-sheet/shared';
 import type { AppEnv } from '../types';
 import { requireAuth, requireReauth } from '../middleware/auth';
 import { ApiError, parseJsonBody } from '../lib/errors';
@@ -33,6 +33,9 @@ requestsRoutes.get('/balance', async (c) => c.json(await balanceSummary(c.env, c
 
 requestsRoutes.post('/batch-approve', async (c) => {
   const body = await parseJsonBody(c, batchApproveSchema);
+  if (c.get('session').role !== 'director') {
+    return c.json({ approved: [], skipped: body.ids.map((id) => ({ id, reason: 'forbidden' })) });
+  }
   return c.json(await service.batchApprove(c.env, actorOf(c), body.ids, clientMeta(c)));
 });
 
@@ -46,6 +49,12 @@ requestsRoutes.post('/:id/reject', async (c) => {
   return c.json(await service.decide(c.env, actorOf(c), idParam(c.req.param('id')), 'reject', body.note || null, clientMeta(c)));
 });
 
+// The direct manager acknowledges, or disagrees with a reason.
+requestsRoutes.post('/:id/acknowledge', async (c) => {
+  const body = await parseJsonBody(c, acknowledgeSchema);
+  return c.json(await service.acknowledge(c.env, actorOf(c), idParam(c.req.param('id')), body.ack, body.note || null, clientMeta(c)));
+});
+
 // The requester withdraws a pending request.
 requestsRoutes.post('/:id/cancel', async (c) => {
   const id = idParam(c.req.param('id'));
@@ -55,10 +64,12 @@ requestsRoutes.post('/:id/cancel', async (c) => {
   return c.json(await service.cancel(c.env, actorOf(c), id, body.note || null, clientMeta(c)));
 });
 
-// HR cancels an approved request: the balance entries are reversed, so it
-// needs a fresh confirmation.
-requestsRoutes.post('/:id/revoke', requireReauth, async (c) => {
-  if (c.get('session').role !== 'hr') throw new ApiError(403, 'forbidden', 'Forbidden');
+// A Director cancels an approved request: the balance entries are reversed,
+// so it needs a fresh confirmation.
+requestsRoutes.post('/:id/revoke', async (c, next) => {
+  if (c.get('session').role !== 'director') throw new ApiError(403, 'forbidden', 'Forbidden');
+  await next();
+}, requireReauth, async (c) => {
   const body = await parseJsonBody(c, decisionSchema);
   if (!body.note) throw new ApiError(400, 'validation_error', 'note: a reason is required');
   return c.json(await service.cancel(c.env, actorOf(c), idParam(c.req.param('id')), body.note, clientMeta(c)));
