@@ -15,9 +15,13 @@ export function sessionTtlSeconds(role: string): number {
   return isPrivileged(role) ? PRIVILEGED_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
 }
 
+export type ReauthMethod = 'email' | 'totp';
+
 export interface ReauthPayload extends Record<string, unknown> {
   sub: number;
   purpose: 'reauth';
+  /** How the user confirmed; admin settings need 'totp'. Older tokens have none (= email). */
+  method?: ReauthMethod;
   exp: number;
 }
 
@@ -71,8 +75,8 @@ export function setSessionCookie(token: string, role: string): string {
 }
 
 /** Proof of a fresh second check (email code or TOTP) for sensitive actions. */
-export async function createReauthToken(userId: number, secret: string): Promise<string> {
-  const payload: ReauthPayload = { sub: userId, purpose: 'reauth', exp: Math.floor(Date.now() / 1000) + REAUTH_TTL_SECONDS };
+export async function createReauthToken(userId: number, secret: string, method: ReauthMethod = 'email'): Promise<string> {
+  const payload: ReauthPayload = { sub: userId, purpose: 'reauth', method, exp: Math.floor(Date.now() / 1000) + REAUTH_TTL_SECONDS };
   return signJwt(payload, secret);
 }
 

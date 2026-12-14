@@ -65,12 +65,12 @@ export async function issueOtp(
     .run();
 
   if (!user) return;
-  const what = purpose === 'login' ? 'sign in to' : 'confirm an action in';
+  const what = purpose === 'login' ? 'đăng nhập' : 'xác nhận thao tác trên';
   const result = await sendEmail(env, {
     to: user.email,
     toName: user.full_name,
-    subject: `Your code: ${code}`,
-    text: `Your code to ${what} Time Sheet is ${code}.\n\nIt expires in ${OTP_TTL_SECONDS / 60} minutes. If you did not ask for it, ignore this email.`,
+    subject: `Mã xác nhận: ${code}`,
+    text: `Mã để ${what} Time Sheet của anh/chị là ${code}.\n\nMã hết hạn sau ${OTP_TTL_SECONDS / 60} phút. Nếu anh/chị không yêu cầu mã này, hãy bỏ qua email.`,
   });
   if (!result.ok) {
     await auditRepo.write(env, {

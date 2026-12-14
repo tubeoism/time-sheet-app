@@ -37,3 +37,20 @@ export const requireReauth: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
   await next();
 };
+
+/**
+ * Admin settings (work week, cutoff day, work hours, leave policy, privileged
+ * roles, authenticator resets) need a fresh authenticator-app code, not just
+ * an email code: whoever can read the admin's mailbox still cannot change them.
+ */
+export const requireTotpReauth: MiddlewareHandler<AppEnv> = async (c, next) => {
+  await assertTotpReauth(c.req.raw, c.env.JWT_SECRET, c.get('session').sub);
+  await next();
+};
+
+export async function assertTotpReauth(request: Request, secret: string, userId: number): Promise<void> {
+  const reauth = await getReauth(request, secret);
+  if (!reauth || reauth.sub !== userId || reauth.method !== 'totp') {
+    throw new ApiError(403, 'totp_reauth_required', 'Please confirm with your authenticator app to change settings');
+  }
+}

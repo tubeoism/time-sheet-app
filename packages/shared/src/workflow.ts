@@ -127,4 +127,78 @@ export interface BatchApproveResult {
   skipped: { id: number; reason: string }[];
 }
 
-export type OtpVerifyResponse = { user: User } | { status: 'totp_required' } | { status: 'totp_enrollment_required' };
+export type OtpVerifyResponse = { user: User };
+
+// ---- P1.2: settings and statistics ----
+
+export type DayKind = 'full' | 'half' | 'off' | 'alt';
+export type CutoffDay = 'eom' | number;
+
+export interface WorkScheduleView {
+  id: number;
+  effective_from: string;
+  days: DayKind[];
+  half_day_end: string;
+  alt_anchor: string | null;
+  created_at: string;
+}
+
+export interface ShiftSettings {
+  start_time: string;
+  end_time: string;
+  break_start: string;
+  break_minutes: number;
+  grace_minutes: number;
+}
+
+export interface AppSettingsView {
+  cutoff_day: CutoffDay;
+  /** Work-week versions, oldest first. */
+  schedules: WorkScheduleView[];
+  /** Weekdays (1 = Monday) worked before the first schedule. */
+  fallback_work_days: number[];
+  shift: ShiftSettings | null;
+  /** First date a new work week may start from: the day after the last closed day. */
+  earliest_schedule_date: string;
+}
+
+export interface StatsRow {
+  user_id: number;
+  employee_code: string | null;
+  full_name: string;
+  /** Working days the person was expected (from hire date), 0.5 for morning-only days. */
+  standard_days: number;
+  /** Days actually worked (present, late or missing check-out), weighted like standard_days. */
+  worked_days: number;
+  late_count: number;
+  late_minutes: number;
+  early_count: number;
+  early_minutes: number;
+  missing_checkout: number;
+  absent_days: number;
+  leave_annual: number;
+  leave_sick: number;
+  leave_unpaid: number;
+  leave_comp: number;
+  /** Late or early minutes covered by approved requests. */
+  excused_minutes: number;
+}
+
+export interface StatsDepartment {
+  id: number | null;
+  code: string | null;
+  name: string | null;
+  rows: StatsRow[];
+  totals: Omit<StatsRow, 'user_id' | 'employee_code' | 'full_name'>;
+}
+
+export interface StatsResponse {
+  month: string;
+  start: string;
+  end: string;
+  /** Last day counted: the end, or the last closed day if the period is still running. Null when nothing is closed yet. */
+  through: string | null;
+  cutoff_day: CutoffDay;
+  scope: 'all' | 'department';
+  departments: StatsDepartment[];
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Secret, TOTP } from 'otpauth';
-import { api, cookieFor, seedUser, testEnv } from './helpers';
+import { api, both, cookieFor, reauthCookieFor, seedUser, testEnv, totpReauthCookieFor } from './helpers';
 
 function cookiesFrom(res: Response): string {
   return res.headers
@@ -18,73 +18,32 @@ async function auditActions(): Promise<string[]> {
   return results.map((r) => r.action);
 }
 
-describe('password + TOTP login (regression)', () => {
-  it('rejects bad credentials identically for unknown user and wrong password, and audits both', async () => {
+describe('password sign-in is gone; the authenticator is set up from Settings', () => {
+  it('the password and authenticator sign-in endpoints no longer exist', async () => {
     await seedUser({ email: 'a@example.com', password: 'Correct-Horse-1' });
-    const unknown = await post('/api/auth/login', { email: 'nobody@example.com', password: 'x' });
-    const wrong = await post('/api/auth/login', { email: 'a@example.com', password: 'wrong' });
-    expect(unknown.status).toBe(401);
-    expect(wrong.status).toBe(401);
-    const [u, w] = [(await unknown.json()) as { error: string }, (await wrong.json()) as { error: string }];
-    expect(u.error).toBe(w.error);
-    expect(await auditActions()).toEqual(['login_failed', 'login_failed']);
+    expect((await post('/api/auth/login', { email: 'a@example.com', password: 'Correct-Horse-1' })).status).toBe(404);
+    expect((await post('/api/auth/login/totp', { code: '123456' })).status).toBe(404);
   });
 
-  it('validates the login body', async () => {
-    const res = await post('/api/auth/login', { email: 'a@example.com' });
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: 'validation_error' });
-  });
+  it('setting up an authenticator needs a session, and is audited without the secret', async () => {
+    const id = await seedUser({ email: 'a@example.com', role: 'admin' });
+    expect((await post('/api/auth/totp/enroll', {})).status).toBe(401);
+    const session = await cookieFor(id, 'admin');
 
-  it('forces enrolment on first login, then asks for a code afterwards', async () => {
-    await seedUser({ email: 'a@example.com', password: 'Correct-Horse-1' });
-
-    const first = await post('/api/auth/login', { email: 'a@example.com', password: 'Correct-Horse-1' });
-    expect(await first.json()).toEqual({ status: 'totp_enrollment_required' });
-    const pending = cookiesFrom(first);
-    expect(pending).toContain('pending_2fa=');
-    expect(pending).not.toContain('auth_token');
-
-    const enroll = (await (await post('/api/auth/totp/enroll', {}, pending)).json()) as { secret: string; otpauthUri: string };
+    const enroll = (await (await post('/api/auth/totp/enroll', {}, session)).json()) as { secret: string; otpauthUri: string };
     expect(enroll.otpauthUri).toMatch(/^otpauth:\/\/totp\//);
+    expect((await post('/api/auth/totp/verify', { code: '000000' }, session)).status).toBe(401);
+    expect((await post('/api/auth/totp/verify', { code: code(enroll.secret) }, session)).status).toBe(200);
+    expect(await testEnv.DB.prepare('SELECT totp_enabled FROM users WHERE id = ?').bind(id).first()).toEqual({ totp_enabled: 1 });
 
-    const wrongCode = await post('/api/auth/totp/verify', { code: '000000' }, pending);
-    expect(wrongCode.status).toBe(401);
+    // Replacing a working authenticator is a settings change for admin.
+    const again = await post('/api/auth/totp/enroll', {}, session);
+    expect(again.status).toBe(403);
+    expect(await again.json()).toMatchObject({ code: 'totp_reauth_required' });
 
-    const verify = await post('/api/auth/totp/verify', { code: code(enroll.secret) }, pending);
-    expect(verify.status).toBe(200);
-    const session = cookiesFrom(verify);
-    expect(session).toContain('auth_token=');
-    const me = (await (await api('/api/auth/me', { cookie: session })).json()) as { authenticated: boolean; user: { email: string } };
-    expect(me).toMatchObject({ authenticated: true, user: { email: 'a@example.com' } });
-
-    const second = await post('/api/auth/login', { email: 'a@example.com', password: 'Correct-Horse-1' });
-    expect(await second.json()).toEqual({ status: 'totp_required' });
-    const pending2 = cookiesFrom(second);
-
-    expect((await post('/api/auth/login/totp', { code: '000000' }, pending2)).status).toBe(401);
-    const ok = await post('/api/auth/login/totp', { code: code(enroll.secret) }, pending2);
-    expect(ok.status).toBe(200);
-    expect(cookiesFrom(ok)).toContain('auth_token=');
-
-    const actions = await auditActions();
-    expect(actions).toContain('totp_enabled');
-    expect(actions).toContain('login');
-    expect(actions.filter((a) => a === 'login_failed')).toHaveLength(1); // the bad login TOTP code
-  });
-
-  it('never stores or logs secrets or codes in the audit trail', async () => {
-    await seedUser({ email: 'a@example.com', password: 'Correct-Horse-1' });
-    const first = await post('/api/auth/login', { email: 'a@example.com', password: 'wrong-password-123' });
-    expect(first.status).toBe(401);
-    const { results } = await testEnv.DB.prepare('SELECT before_json, after_json FROM audit_log').all<Record<string, string | null>>();
-    const dump = JSON.stringify(results);
-    expect(dump).not.toContain('wrong-password-123');
-    expect(dump).not.toContain('a@example.com');
-  });
-
-  it('login/totp without a pending cookie is rejected', async () => {
-    expect((await post('/api/auth/login/totp', { code: '123456' })).status).toBe(401);
+    const dump = JSON.stringify((await testEnv.DB.prepare('SELECT before_json, after_json FROM audit_log').all()).results);
+    expect(await auditActions()).toContain('totp_enabled');
+    expect(dump).not.toContain(enroll.secret);
   });
 
   it('logout clears both cookies', async () => {
@@ -102,17 +61,22 @@ describe('password + TOTP login (regression)', () => {
 });
 
 describe('admin TOTP reset', () => {
-  it('is admin-only, validates the id, and is audited with the acting admin', async () => {
+  it('is admin-only, needs the admin authenticator code, validates the id, and is audited with the acting admin', async () => {
     const admin = await seedUser({ role: 'admin' });
     const emp = await seedUser();
     await testEnv.DB.prepare("UPDATE users SET totp_secret = 'x', totp_enabled = 1 WHERE id = ?").bind(emp).run();
+    const adminTotp = both(await cookieFor(admin, 'admin'), await totpReauthCookieFor(admin));
 
     expect((await post(`/api/admin/users/${emp}/totp/disable`, {}, await cookieFor(emp))).status).toBe(403);
     expect((await post(`/api/admin/users/${emp}/totp/disable`, {})).status).toBe(401);
-    expect((await post('/api/admin/users/abc/totp/disable', {}, await cookieFor(admin, 'admin'))).status).toBe(400);
-    expect((await post('/api/admin/users/9999/totp/disable', {}, await cookieFor(admin, 'admin'))).status).toBe(404);
+    // An email-code confirmation is not enough for a settings change.
+    const emailOnly = await post(`/api/admin/users/${emp}/totp/disable`, {}, both(await cookieFor(admin, 'admin'), await reauthCookieFor(admin)));
+    expect(emailOnly.status).toBe(403);
+    expect(await emailOnly.json()).toMatchObject({ code: 'totp_reauth_required' });
+    expect((await post('/api/admin/users/abc/totp/disable', {}, adminTotp)).status).toBe(400);
+    expect((await post('/api/admin/users/9999/totp/disable', {}, adminTotp)).status).toBe(404);
 
-    const ok = await post(`/api/admin/users/${emp}/totp/disable`, {}, await cookieFor(admin, 'admin'));
+    const ok = await post(`/api/admin/users/${emp}/totp/disable`, {}, adminTotp);
     expect(ok.status).toBe(200);
     expect(await testEnv.DB.prepare('SELECT totp_secret, totp_enabled FROM users WHERE id = ?').bind(emp).first()).toEqual({ totp_secret: null, totp_enabled: 0 });
     expect(await testEnv.DB.prepare("SELECT actor_id, entity_id FROM audit_log WHERE action = 'totp_reset_by_admin'").first()).toEqual({ actor_id: admin, entity_id: String(emp) });

@@ -21,7 +21,7 @@ import { ApiError } from '../lib/errors';
 import type { ClientMeta } from '../lib/request-meta';
 import { nowIso, workDateOf } from '../lib/time';
 import { leaveBuckets } from './balance';
-import { workingDayChecker } from './calendar';
+import { workCalendar } from './calendar';
 
 export interface Actor {
   id: number;
@@ -44,10 +44,11 @@ export async function createRequest(env: Env, actor: Actor, body: CreateRequestB
   const problem = validateRequestInput(input, today);
   if (problem) throw new ApiError(400, 'validation_error', problem);
 
-  const isWorkingDay = await workingDayChecker(env);
+  const calendar = await workCalendar(env);
+  const isWorkingDay = (date: string) => calendar.weight(date) > 0;
   let days: number | null = null;
   if (body.kind === 'leave') {
-    days = countLeaveDays({ start: body.start_date, end: endDate, halfDay: body.half_day ?? null }, isWorkingDay);
+    days = countLeaveDays({ start: body.start_date, end: endDate, halfDay: body.half_day ?? null }, calendar.weight);
     if (days <= 0) throw new ApiError(400, 'no_working_days', 'The selected dates contain no working day');
     if (body.leave_type === 'annual') {
       const buckets = await leaveBuckets(env, actor.id, Number(body.start_date.slice(0, 4)));

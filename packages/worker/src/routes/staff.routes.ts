@@ -10,7 +10,7 @@ import {
 } from '@time-sheet/shared';
 import type { Department } from '@time-sheet/shared';
 import type { AppEnv } from '../types';
-import { requireAuth, requireReauth, requireRole } from '../middleware/auth';
+import { assertTotpReauth, requireAuth, requireReauth, requireRole, requireTotpReauth } from '../middleware/auth';
 import { ApiError, parseJsonBody } from '../lib/errors';
 import { clientMeta } from '../lib/request-meta';
 import { getReauth } from '../lib/session';
@@ -21,11 +21,13 @@ import * as policyRepo from '../db/policy.repo';
 import * as ledgerRepo from '../db/ledger.repo';
 import { wouldCreateManagerCycle } from '../domain/requests';
 import { balanceSummary, leaveOverview } from '../services/balance';
+import { isPrivileged } from '../domain/roles';
 
 // Separation of duties: admin and HR manage the staff list; Directors may read
 // it but not change it; only admin changes roles and leave policy; only HR
-// enters or adjusts leave balances. Role,
-// policy and balance changes need a fresh confirmation (requireReauth).
+// enters or adjusts leave balances. Role and balance changes need a fresh
+// email code (requireReauth); giving or removing admin, HR or Director, and
+// leave policy, are admin settings and need the authenticator app.
 export const staffRoutes = new Hono<AppEnv>();
 staffRoutes.use('*', requireAuth);
 
@@ -77,7 +79,8 @@ staffRoutes.post('/users', requireRole('admin', 'hr'), async (c) => {
   const body = await parseJsonBody(c, createUserSchema);
   if (body.role !== 'employee') {
     if (c.get('session').role !== 'admin') throw new ApiError(403, 'forbidden', 'Only admin can give a role other than employee');
-    await assertReauth(c);
+    if (isPrivileged(body.role)) await assertTotpReauth(c.req.raw, c.env.JWT_SECRET, c.get('session').sub);
+    else await assertReauth(c);
   }
   if (await usersRepo.emailTaken(c.env, body.email)) throw new ApiError(409, 'email_taken', 'This email is already used');
   await checkManager(c, null, body.manager_id);
@@ -107,7 +110,8 @@ staffRoutes.patch('/users/:id', requireRole('admin', 'hr'), async (c) => {
   if (body.role !== undefined && body.role !== before.role) {
     if (session.role !== 'admin') throw new ApiError(403, 'forbidden', 'Only admin can change roles');
     if (id === session.sub) throw new ApiError(403, 'forbidden', 'You cannot change your own role');
-    await assertReauth(c);
+    if (isPrivileged(body.role) || isPrivileged(before.role)) await assertTotpReauth(c.req.raw, c.env.JWT_SECRET, session.sub);
+    else await assertReauth(c);
   }
   if (body.status === 'inactive' && id === session.sub) throw new ApiError(403, 'forbidden', 'You cannot deactivate yourself');
   await checkManager(c, id, body.manager_id);
@@ -171,7 +175,7 @@ staffRoutes.get('/leave-policies', requireRole(...VIEW), async (c) => c.json(awa
 
 // A new version, never an edit of the old one; applies from the first
 // 1 January on or after effective_from.
-staffRoutes.post('/leave-policies', requireRole('admin'), requireReauth, async (c) => {
+staffRoutes.post('/leave-policies', requireRole('admin'), requireTotpReauth, async (c) => {
   const body = await parseJsonBody(c, leavePolicySchema);
   const at = nowIso();
   await c.env.DB.batch([

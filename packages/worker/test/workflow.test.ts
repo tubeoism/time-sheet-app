@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, both, cookieFor, reauthCookieFor, seedShift, seedUser, testEnv } from './helpers';
+import { api, both, totpReauthCookieFor, cookieFor, reauthCookieFor, seedShift, seedUser, testEnv } from './helpers';
 import { sendApprovalReminders } from '../src/jobs/reminders';
 import { closeDay } from '../src/jobs/close-day';
 import { encryptSecret } from '../src/lib/crypto';
@@ -96,14 +96,21 @@ describe('email code sign-in', () => {
     expect((await post('/api/auth/otp/verify', undefined, { email: 'c@example.com', code: codeIn(sent[0]) })).status).toBe(401);
   });
 
-  it('asks for the authenticator code next when the account has TOTP on', async () => {
-    const id = await seedUser({ email: 'd@example.com' });
+  it('the email code is enough even when the account has an authenticator', async () => {
+    const id = await seedUser({ email: 'd@example.com', role: 'director' });
     const secret = await encryptSecret('JBSWY3DPEHPK3PXP', testEnv.TOTP_ENCRYPTION_KEY);
     await testEnv.DB.prepare('UPDATE users SET totp_secret = ?, totp_enabled = 1 WHERE id = ?').bind(secret, id).run();
     await post('/api/auth/otp/request', undefined, { email: 'd@example.com' });
     const res = await post('/api/auth/otp/verify', undefined, { email: 'd@example.com', code: codeIn(sent[0]) });
-    expect(await json(res)).toEqual({ status: 'totp_required' });
-    expect(sessionCookieFrom(res)).toBeNull();
+    expect(await json(res)).toMatchObject({ user: { id } });
+    expect(sessionCookieFrom(res)).not.toBeNull();
+  });
+
+  it('the sign-in email is in Vietnamese', async () => {
+    await seedUser({ email: 'vi@example.com' });
+    await post('/api/auth/otp/request', undefined, { email: 'vi@example.com' });
+    expect(sent[0].subject).toMatch(/^Mã xác nhận: \d{6}$/);
+    expect(sent[0].text).toContain('Mã hết hạn sau');
   });
 
   it('confirms a sensitive action with a fresh emailed code', async () => {
@@ -365,11 +372,12 @@ describe('staff management', () => {
     expect(res.status).toBe(400);
   });
 
-  it('only admin adds a leave policy version, with a fresh check', async () => {
+  it('only admin adds a leave policy version, confirmed with the authenticator app', async () => {
     const policy = { effective_from: '2027-01-01', annual_days: 14, seniority_step_years: 5, seniority_bonus_days: 1, carry_over_months: 3 };
-    expect((await post('/api/admin/leave-policies', both(hrC, await reauthCookieFor(hr)), policy)).status).toBe(403);
+    expect((await post('/api/admin/leave-policies', both(hrC, await totpReauthCookieFor(hr)), policy)).status).toBe(403);
     expect((await post('/api/admin/leave-policies', adminC, policy)).status).toBe(403);
-    const res = await post('/api/admin/leave-policies', both(adminC, await reauthCookieFor(admin)), policy);
+    expect((await post('/api/admin/leave-policies', both(adminC, await reauthCookieFor(admin)), policy)).status).toBe(403);
+    const res = await post('/api/admin/leave-policies', both(adminC, await totpReauthCookieFor(admin)), policy);
     expect(res.status).toBe(201);
     expect((await json<unknown[]>(res)).length).toBe(2);
   });
@@ -401,11 +409,20 @@ describe('Directors see the staff list but do not edit it', () => {
     expect((await api('/api/admin/users', { cookie: await cookieFor(target) })).status).toBe(403);
   });
 
-  it('only admin makes someone a Director, with a fresh check', async () => {
+  it('only admin makes someone a Director, confirmed with the authenticator app', async () => {
     const admin = await seedUser({ role: 'admin' });
     const target = await seedUser();
-    const res = await api(`/api/admin/users/${target}`, { method: 'PATCH', cookie: both(await cookieFor(admin, 'admin'), await reauthCookieFor(admin)), body: JSON.stringify({ role: 'director' }) });
-    expect(await json(res)).toMatchObject({ role: 'director' });
+    const patch = (cookie: string, role: string) => api(`/api/admin/users/${target}`, { method: 'PATCH', cookie, body: JSON.stringify({ role }) });
+    const emailOnly = await patch(both(await cookieFor(admin, 'admin'), await reauthCookieFor(admin)), 'director');
+    expect(emailOnly.status).toBe(403);
+    expect(await json(emailOnly)).toMatchObject({ code: 'totp_reauth_required' });
+    expect(await json(await patch(both(await cookieFor(admin, 'admin'), await totpReauthCookieFor(admin)), 'director'))).toMatchObject({ role: 'director' });
+    // Taking a privileged role away is a settings change too.
+    expect((await patch(both(await cookieFor(admin, 'admin'), await reauthCookieFor(admin)), 'employee')).status).toBe(403);
+    // Employee <-> manager stays an email-code confirmation.
+    const other = await seedUser();
+    const res = await api(`/api/admin/users/${other}`, { method: 'PATCH', cookie: both(await cookieFor(admin, 'admin'), await reauthCookieFor(admin)), body: JSON.stringify({ role: 'manager' }) });
+    expect(await json(res)).toMatchObject({ role: 'manager' });
   });
 
   it('the staff list shows the approved leave balance, and pending days separately', async () => {
@@ -421,17 +438,16 @@ describe('Directors see the staff list but do not edit it', () => {
   });
 });
 
-describe('authenticator for admin, HR and Directors', () => {
-  it('after the email code, admin, HR and Directors without an authenticator must set one up; employees go straight in', async () => {
+describe('sign-in for admin, HR and Directors', () => {
+  it('the email code signs everyone in; admin, HR and Directors get a 12-hour session', async () => {
     for (const role of ['admin', 'hr', 'director']) {
       sent = [];
       const email = `${role}@example.com`;
       await seedUser({ email, role });
       await post('/api/auth/otp/request', undefined, { email });
       const res = await post('/api/auth/otp/verify', undefined, { email, code: codeIn(sent[0]) });
-      expect(await json(res), role).toEqual({ status: 'totp_enrollment_required' });
-      expect(sessionCookieFrom(res)).toBeNull();
-      expect(res.headers.getSetCookie().some((h) => h.startsWith('pending_2fa='))).toBe(true);
+      expect(await json(res), role).toMatchObject({ user: { email } });
+      expect(res.headers.getSetCookie().find((h) => h.startsWith('auth_token=')), role).toContain('Max-Age=43200');
     }
     sent = [];
     await seedUser({ email: 'emp@example.com' });
@@ -561,10 +577,10 @@ describe('approval reminders', () => {
     expect(tue).toMatchObject({ digests: 3, overdue: 0 });
     expect(sent.map((m) => m.to).sort()).toEqual(['d1@example.com', 'd2@example.com', 'mgr@example.com']);
     const mail = (to: string) => sent.find((m) => m.to === to)!.text;
-    expect(mail('mgr@example.com')).toContain('Staff: Late arrival, 2026-12-14, 10 min');
-    expect(mail('d1@example.com')).toContain('Staff: Late arrival');
-    expect(mail('d1@example.com')).not.toContain('Early leave'); // their own request goes to the other Director
-    expect(mail('d2@example.com')).toContain('Early leave');
+    expect(mail('mgr@example.com')).toContain('Staff: Đi muộn, 14/12/2026, 10 phút');
+    expect(mail('d1@example.com')).toContain('Staff: Đi muộn');
+    expect(mail('d1@example.com')).not.toContain('Về sớm'); // their own request goes to the other Director
+    expect(mail('d2@example.com')).toContain('Về sớm');
     void own;
 
     await post(`/api/requests/${r.id}/acknowledge`, await cookieFor(manager, 'manager'), { ack: 'acknowledged' });
@@ -572,8 +588,8 @@ describe('approval reminders', () => {
     const wed = await sendApprovalReminders(testEnv, Date.parse('2026-12-16T01:30:00Z'));
     expect(wed).toMatchObject({ digests: 2, overdue: 2 });
     expect(sent.map((m) => m.to).sort()).toEqual(['d1@example.com', 'd2@example.com']);
-    expect(mail('d1@example.com')).toContain('waiting 2+ working days');
-    expect(mail('d1@example.com')).toContain('manager acknowledged');
+    expect(mail('d1@example.com')).toContain('đã chờ từ 2 ngày làm việc');
+    expect(mail('d1@example.com')).toContain('quản lý đã xác nhận');
 
     sent = [];
     expect(await sendApprovalReminders(testEnv, Date.parse('2026-12-16T01:35:00Z'))).toMatchObject({ digests: 0 });
