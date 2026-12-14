@@ -18,6 +18,8 @@ export default defineConfig(async () => {
             BREVO_API_KEY: 'test-only-brevo-key',
             EMAIL_FROM: 'no-reply@example.com',
             APP_URL: 'https://ts.example.com',
+            ZALO_APP_ID: 'test-zalo-app',
+            ZALO_APP_SECRET: 'test-only-zalo-secret',
           },
         },
       }),

@@ -31,3 +31,20 @@ export interface MeResponse {
   authenticated: boolean;
   user?: User;
 }
+
+/** A Zalo account linked to a user (only Zalo's id for this app and the name are kept). */
+export interface ZaloLink {
+  display_name: string | null;
+  linked_at: string;
+}
+
+/** GET /auth/providers: which extra sign-in ways are switched on. */
+export interface AuthProvidersResponse {
+  zalo: boolean;
+}
+
+/** GET /auth/zalo/status */
+export interface ZaloStatusResponse {
+  enabled: boolean;
+  linked: ZaloLink | null;
+}

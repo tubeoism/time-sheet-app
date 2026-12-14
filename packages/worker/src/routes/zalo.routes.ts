@@ -1,0 +1,160 @@
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import type { AuthProvidersResponse, ZaloStatusResponse } from '@time-sheet/shared';
+import type { AppEnv } from '../types';
+import { requireAuth, requireReauth, requireRole } from '../middleware/auth';
+import { ApiError } from '../lib/errors';
+import { clientMeta } from '../lib/request-meta';
+import { createSession, getSession, setSessionCookie } from '../lib/session';
+import { clearFlowCookie, fetchZaloProfile, readFlow, sameState, startFlow, zaloConfig } from '../lib/zalo';
+import * as usersRepo from '../db/users.repo';
+import * as identitiesRepo from '../db/identities.repo';
+import * as auditRepo from '../db/audit.repo';
+
+const PROVIDER = 'zalo';
+const LOGIN_PAGE = '/login';
+const SECURITY_PAGE = '/settings/security';
+
+/**
+ * Zalo sign-in, next to the email code. A Zalo account signs in only once its
+ * owner has linked it from Security while signed in with the email code (and
+ * confirmed with a fresh code). Sensitive actions still need the email code or
+ * the authenticator app; admin settings still need the authenticator app.
+ */
+export const zaloRoutes = new Hono<AppEnv>();
+
+/** Public: lets the sign-in page show the Zalo button only when it works. */
+export const providersHandler = (c: Context<AppEnv>) => c.json<AuthProvidersResponse>({ zalo: zaloConfig(c.env) !== null });
+
+function redirectTo(c: Context<AppEnv>, page: string, result?: string): Response {
+  const base = zaloConfig(c.env)?.appUrl ?? c.env.APP_URL?.trim().replace(/\/+$/, '') ?? '';
+  const url = result ? `${base}${page}?zalo=${result}` : `${base}${page}`;
+  c.header('Cache-Control', 'no-store');
+  return c.redirect(url, 302);
+}
+
+// Step 1 of sign-in: the Login page links here; we send the browser to Zalo.
+zaloRoutes.get('/login', async (c) => {
+  const cfg = zaloConfig(c.env);
+  if (!cfg) return redirectTo(c, LOGIN_PAGE, 'off');
+  const { url, cookie } = await startFlow(c.env, cfg, 'login');
+  c.header('Set-Cookie', cookie, { append: true });
+  c.header('Cache-Control', 'no-store');
+  return c.redirect(url, 302);
+});
+
+zaloRoutes.get('/status', requireAuth, async (c) => {
+  const link = await identitiesRepo.findForUser(c.env, c.get('session').sub, PROVIDER);
+  return c.json<ZaloStatusResponse>({
+    enabled: zaloConfig(c.env) !== null,
+    linked: link ? { display_name: link.display_name, linked_at: link.linked_at } : null,
+  });
+});
+
+// Linking adds a way into the account, so it needs a fresh code first.
+zaloRoutes.post('/link/start', requireAuth, requireReauth, async (c) => {
+  const cfg = zaloConfig(c.env);
+  if (!cfg) throw new ApiError(400, 'zalo_off', 'Zalo sign-in is not set up');
+  const sub = c.get('session').sub;
+  if (await identitiesRepo.findForUser(c.env, sub, PROVIDER)) throw new ApiError(409, 'zalo_already_linked', 'A Zalo account is already linked; unlink it first');
+  const { url, cookie } = await startFlow(c.env, cfg, 'link', sub);
+  c.header('Set-Cookie', cookie, { append: true });
+  return c.json({ url });
+});
+
+zaloRoutes.delete('/link', requireAuth, async (c) => {
+  const sub = c.get('session').sub;
+  const link = await identitiesRepo.findForUser(c.env, sub, PROVIDER);
+  if (!link) throw new ApiError(404, 'not_found', 'No Zalo account is linked');
+  const meta = clientMeta(c);
+  await c.env.DB.batch([
+    identitiesRepo.deleteStatement(c.env, sub, PROVIDER),
+    auditRepo.insertStatement(c.env, {
+      actorId: sub, action: 'zalo_unlinked', entity: 'user', entityId: sub,
+      before: { provider: PROVIDER, provider_user_id: link.provider_user_id, display_name: link.display_name },
+      channel: meta.channel, ip: meta.ip, requestId: meta.requestId,
+    }),
+  ]);
+  return c.json({ success: true });
+});
+
+// Step 2: Zalo sends the browser back here with a one-time code.
+zaloRoutes.get('/callback', async (c) => {
+  const cfg = zaloConfig(c.env);
+  const flow = await readFlow(c.req.raw, c.env.JWT_SECRET);
+  c.header('Set-Cookie', clearFlowCookie(), { append: true });
+  if (!cfg) return redirectTo(c, LOGIN_PAGE, 'off');
+  if (!flow) return redirectTo(c, LOGIN_PAGE, 'error');
+
+  const page = flow.mode === 'link' ? SECURITY_PAGE : LOGIN_PAGE;
+  const code = c.req.query('code');
+  const state = c.req.query('state');
+  if (!code || !state) return redirectTo(c, page, c.req.query('error') ? 'cancelled' : 'error');
+  if (!sameState(state, flow.state)) return redirectTo(c, page, 'error');
+
+  let profile;
+  try {
+    profile = await fetchZaloProfile(cfg, code, flow.verifier);
+  } catch (err) {
+    console.log(JSON.stringify({ level: 'warn', event: 'zalo_callback_failed', requestId: c.get('requestId'), message: err instanceof Error ? err.message : String(err) }));
+    return redirectTo(c, page, 'error');
+  }
+
+  const meta = clientMeta(c);
+  const existing = await identitiesRepo.findByProviderId(c.env, PROVIDER, profile.id);
+
+  if (flow.mode === 'login') {
+    const user = existing ? await usersRepo.findById(c.env, existing.user_id) : null;
+    if (!existing || !user || user.status !== 'active') return redirectTo(c, LOGIN_PAGE, 'not_linked');
+    const token = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
+    c.header('Set-Cookie', setSessionCookie(token, user.role), { append: true });
+    await identitiesRepo.touchLogin(c.env, existing.id, profile.name);
+    await auditRepo.write(c.env, {
+      actorId: user.id, action: 'login', entity: 'auth', entityId: user.id, after: { method: 'zalo' },
+      channel: meta.channel, ip: meta.ip, requestId: meta.requestId,
+    });
+    return redirectTo(c, '/');
+  }
+
+  // Link: the browser must still hold the session of the person who started it.
+  const session = await getSession(c.req.raw, c.env.JWT_SECRET);
+  const user = session ? await usersRepo.findById(c.env, session.sub) : null;
+  if (!session || !user || user.status !== 'active' || session.sub !== flow.sub) return redirectTo(c, SECURITY_PAGE, 'error');
+  if (existing) return redirectTo(c, SECURITY_PAGE, existing.user_id === user.id ? 'already' : 'taken');
+  if (await identitiesRepo.findForUser(c.env, user.id, PROVIDER)) return redirectTo(c, SECURITY_PAGE, 'already');
+
+  try {
+    await c.env.DB.batch([
+      identitiesRepo.insertStatement(c.env, user.id, PROVIDER, profile.id, profile.name),
+      auditRepo.insertStatement(c.env, {
+        actorId: user.id, action: 'zalo_linked', entity: 'user', entityId: user.id,
+        after: { provider: PROVIDER, provider_user_id: profile.id, display_name: profile.name },
+        channel: meta.channel, ip: meta.ip, requestId: meta.requestId,
+      }),
+    ]);
+  } catch {
+    // Lost a race with another link of the same Zalo account.
+    return redirectTo(c, SECURITY_PAGE, 'taken');
+  }
+  return redirectTo(c, SECURITY_PAGE, 'linked');
+});
+
+/** Admin and HR can remove someone's Zalo link (lost phone, person left). */
+export const zaloAdminRoutes = new Hono<AppEnv>();
+
+zaloAdminRoutes.post('/users/:id/zalo/unlink', requireAuth, requireRole('admin', 'hr'), requireReauth, async (c) => {
+  const userId = Number(c.req.param('id'));
+  if (!Number.isInteger(userId) || userId <= 0) throw new ApiError(400, 'validation_error', 'Invalid user id');
+  const link = await identitiesRepo.findForUser(c.env, userId, PROVIDER);
+  if (!link) throw new ApiError(404, 'not_found', 'No Zalo account is linked');
+  const meta = clientMeta(c);
+  await c.env.DB.batch([
+    identitiesRepo.deleteStatement(c.env, userId, PROVIDER),
+    auditRepo.insertStatement(c.env, {
+      actorId: c.get('session').sub, action: 'zalo_unlinked_by_admin', entity: 'user', entityId: userId,
+      before: { provider: PROVIDER, provider_user_id: link.provider_user_id, display_name: link.display_name },
+      channel: meta.channel, ip: meta.ip, requestId: meta.requestId,
+    }),
+  ]);
+  return c.json({ success: true });
+});
