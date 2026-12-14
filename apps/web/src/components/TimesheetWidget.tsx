@@ -8,12 +8,15 @@ import Select from './ui/Select';
 import FormField from './ui/FormField';
 import Spinner from './ui/Spinner';
 import { getErrorMessage } from '../lib/errors';
+import { fmtDate, useLang } from '../lib/i18n';
 
 function todayDate(): string {
-  return new Date().toISOString().split('T')[0];
+  // Today in Vietnam, not in UTC (which is still yesterday before 7:00).
+  return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
 export default function TimesheetWidget() {
+  const { tr } = useLang();
   const today = todayDate();
   const { data: projects = [], isLoading: projectsLoading } = useProjects();
   const { data: logs = [], isLoading: logsLoading } = useTimesheets(today);
@@ -34,7 +37,7 @@ export default function TimesheetWidget() {
       });
       setFormData({ project_id: '', hours: '', notes: '' });
     } catch (err) {
-      setError(getErrorMessage(err, 'Failed to add log'));
+      setError(getErrorMessage(err, tr('Không thêm được.', 'Failed to add log.')));
     }
   };
 
@@ -45,8 +48,8 @@ export default function TimesheetWidget() {
   return (
     <Card className="col-span-1 md:col-span-2">
       <div className="flex justify-between items-center mb-4">
-        <h3 className="text-lg leading-6 font-medium text-gray-900">Timesheet ({today})</h3>
-        <span className="text-sm text-gray-500">Total: {totalLogged}h</span>
+        <h3 className="text-lg leading-6 font-medium text-gray-900">{tr('Giờ làm theo dự án', 'Timesheet')} ({fmtDate(today)})</h3>
+        <span className="text-sm text-gray-500">{tr('Tổng', 'Total')}: {totalLogged} {tr('giờ', 'h')}</span>
       </div>
 
       {error && (
@@ -57,7 +60,7 @@ export default function TimesheetWidget() {
 
       <div className="bg-gray-50 rounded-md mb-4 max-h-40 overflow-y-auto">
         {logs.length === 0 ? (
-          <div className="p-4 text-center text-sm text-gray-400">No logs for today</div>
+          <div className="p-4 text-center text-sm text-gray-400">{tr('Hôm nay chưa ghi giờ nào', 'No logs for today')}</div>
         ) : (
           <ul className="divide-y divide-gray-200">
             {logs.map((log) => (
@@ -76,12 +79,12 @@ export default function TimesheetWidget() {
       <form onSubmit={handleSubmit} className="flex gap-2 items-end">
         <div className="flex-1">
           <Select
-            label="Project"
+            label={tr('Dự án', 'Project')}
             required
             value={formData.project_id}
             onChange={(e) => setFormData({ ...formData, project_id: e.target.value })}
           >
-            <option value="">Select...</option>
+            <option value="">{tr('Chọn…', 'Select…')}</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.code} - {p.name}
@@ -91,7 +94,7 @@ export default function TimesheetWidget() {
         </div>
         <div className="w-20">
           <FormField
-            label="Hours"
+            label={tr('Số giờ', 'Hours')}
             type="number"
             step="0.5"
             min="0.5"
@@ -104,9 +107,9 @@ export default function TimesheetWidget() {
         </div>
         <div className="flex-1">
           <FormField
-            label="Notes"
+            label={tr('Ghi chú', 'Notes')}
             type="text"
-            placeholder="Working on..."
+            placeholder={tr('Đang làm…', 'Working on…')}
             className="text-sm"
             value={formData.notes}
             onChange={(e) => setFormData({ ...formData, notes: e.target.value })}

@@ -1,129 +1,151 @@
 import { useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
-import { Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { isCancelled, useReauth } from '../hooks/useReauth';
+import ReauthDialog from '../components/ReauthDialog';
+import Layout from '../components/Layout';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import FormField from '../components/ui/FormField';
 import { getErrorMessage } from '../lib/errors';
+import { useLang } from '../lib/i18n';
 
+// Sign-in is by emailed code for everyone. The authenticator app is only for
+// admin, who needs it to change company settings.
 export default function Settings() {
-  const { enrollTotp, confirmTotpEnrollment, disableTotp } = useAuth();
+  const { tr } = useLang();
+  const { user, enrollTotp, confirmTotpEnrollment, disableTotp } = useAuth();
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [manualSecret, setManualSecret] = useState('');
   const [code, setCode] = useState('');
+  const [offCode, setOffCode] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { withReauth, dialogProps } = useReauth();
+  const isAdmin = user?.role === 'admin';
+  const enabled = Boolean(user?.totp_enabled);
 
-  async function handleStartEnroll() {
+  async function start() {
     setError('');
     setMessage('');
     try {
-      const enrollment = await enrollTotp();
+      // Replacing a working app is itself a settings change: it asks for the current code first.
+      const enrollment = await withReauth(() => enrollTotp());
       setManualSecret(enrollment.secret);
       setQrDataUrl(await QRCode.toDataURL(enrollment.otpauthUri));
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not start enrollment'));
+      if (!isCancelled(err)) setError(getErrorMessage(err, tr('Không bắt đầu được.', 'Could not start.')));
     }
   }
 
-  async function handleConfirm(e: FormEvent) {
+  async function confirm(e: FormEvent) {
     e.preventDefault();
     setError('');
-    setIsSubmitting(true);
+    setBusy(true);
     try {
       await confirmTotpEnrollment(code);
-      setMessage('Two-factor authentication re-enrolled successfully.');
+      setMessage(tr('Đã cài app xác thực.', 'Authenticator app set up.'));
       setQrDataUrl(null);
       setManualSecret('');
       setCode('');
     } catch (err) {
-      setError(getErrorMessage(err, 'Invalid code'));
+      setError(getErrorMessage(err, tr('Mã không đúng.', 'Invalid code.')));
     } finally {
-      setIsSubmitting(false);
+      setBusy(false);
     }
   }
 
-  async function handleDisable(e: FormEvent) {
+  async function turnOff(e: FormEvent) {
     e.preventDefault();
     setError('');
-    setIsSubmitting(true);
+    setBusy(true);
     try {
-      await disableTotp(code);
-      setMessage('Two-factor authentication disabled. You will be asked to set it up again on your next login.');
-      setCode('');
+      await disableTotp(offCode);
+      setMessage(tr('Đã tắt app xác thực.', 'Authenticator app turned off.'));
+      setOffCode('');
     } catch (err) {
-      setError(getErrorMessage(err, 'Invalid code'));
+      setError(getErrorMessage(err, tr('Mã không đúng.', 'Invalid code.')));
     } finally {
-      setIsSubmitting(false);
+      setBusy(false);
     }
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 py-10 px-4">
+    <Layout>
       <div className="max-w-lg mx-auto space-y-4">
-        <Link to="/" className="text-sm text-blue-600 hover:underline">
-          &larr; Back to dashboard
-        </Link>
-
         <Card>
-          <h1 className="text-lg font-medium text-gray-900 mb-1">Two-factor authentication</h1>
-          <p className="text-sm text-gray-500 mb-4">
-            2FA is required for every account. Use this if you switched devices and need to re-enroll, or to
-            deliberately reset it (you'll be forced to set it up again on your next login).
+          <h1 className="text-lg font-medium text-gray-900 mb-1">{tr('Đăng nhập', 'Sign-in')}</h1>
+          <p className="text-sm text-gray-600">
+            {tr(
+              'Anh/chị đăng nhập bằng mã 6 số gửi tới email công ty. Không cần mật khẩu.',
+              'You sign in with a 6-digit code sent to your work email. No password is needed.'
+            )}
           </p>
+        </Card>
 
-          {message && <div className="mb-4 bg-green-50 text-green-700 p-3 rounded text-sm">{message}</div>}
-          {error && <div className="mb-4 bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
+        {isAdmin && (
+          <Card>
+            <h2 className="text-lg font-medium text-gray-900 mb-1">{tr('App xác thực', 'Authenticator app')}</h2>
+            <p className="text-sm text-gray-500 mb-4">
+              {tr(
+                'Quản trị cần app xác thực (Google Authenticator, Microsoft Authenticator…) để thay đổi cài đặt công ty.',
+                'Admin needs an authenticator app (Google Authenticator, Microsoft Authenticator…) to change company settings.'
+              )}
+            </p>
+            <p className="text-sm mb-4">
+              {tr('Trạng thái: ', 'Status: ')}
+              <span className={enabled ? 'text-green-700 font-medium' : 'text-amber-700 font-medium'}>
+                {enabled ? tr('đã cài', 'set up') : tr('chưa cài', 'not set up')}
+              </span>
+            </p>
 
-          {!qrDataUrl ? (
-            <Button variant="secondary" onClick={handleStartEnroll}>
-              Re-enroll 2FA (new device)
-            </Button>
-          ) : (
-            <form onSubmit={handleConfirm} className="space-y-4">
-              <img src={qrDataUrl} alt="TOTP QR code" className="mx-auto" width={200} height={200} />
-              <p className="text-xs text-gray-500 text-center break-all">{manualSecret}</p>
-              <FormField
-                label="Enter the 6-digit code to confirm"
-                name="code"
-                inputMode="numeric"
-                pattern="[0-9]{6}"
-                maxLength={6}
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                required
-              />
-              <Button type="submit" isLoading={isSubmitting}>
-                Confirm
+            {message && <div className="mb-4 bg-green-50 text-green-700 p-3 rounded text-sm">{message}</div>}
+            {error && <div className="mb-4 bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
+
+            {!qrDataUrl ? (
+              <Button variant="secondary" onClick={start}>
+                {enabled ? tr('Cài lại trên máy mới', 'Set up on a new phone') : tr('Cài app xác thực', 'Set up the app')}
               </Button>
-            </form>
-          )}
-        </Card>
+            ) : (
+              <form onSubmit={confirm} className="space-y-4">
+                <p className="text-sm text-gray-600">{tr('Quét mã QR bằng app, rồi nhập mã 6 số app hiện ra.', 'Scan the QR code with the app, then enter the 6-digit code it shows.')}</p>
+                <img src={qrDataUrl} alt="QR" className="mx-auto" width={200} height={200} />
+                <p className="text-xs text-gray-500 text-center break-all">{manualSecret}</p>
+                <FormField
+                  label={tr('Mã 6 số', '6-digit code')}
+                  name="code"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  required
+                />
+                <Button type="submit" isLoading={busy}>{tr('Xác nhận', 'Confirm')}</Button>
+              </form>
+            )}
 
-        <Card>
-          <h2 className="text-lg font-medium text-gray-900 mb-1">Disable 2FA</h2>
-          <p className="text-sm text-gray-500 mb-4">
-            Requires your current authenticator code. You'll be forced to set up 2FA again the next time you log in.
-          </p>
-          <form onSubmit={handleDisable} className="space-y-4">
-            <FormField
-              label="Current 6-digit code"
-              name="code"
-              inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              required
-            />
-            <Button type="submit" variant="danger" isLoading={isSubmitting}>
-              Disable 2FA
-            </Button>
-          </form>
-        </Card>
+            {enabled && !qrDataUrl && (
+              <form onSubmit={turnOff} className="space-y-3 mt-6 border-t pt-4">
+                <p className="text-sm text-gray-500">{tr('Tắt app xác thực: nhập mã hiện tại trong app.', 'Turn the app off: enter its current code.')}</p>
+                <FormField
+                  label={tr('Mã 6 số hiện tại', 'Current 6-digit code')}
+                  name="off-code"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  value={offCode}
+                  onChange={(e) => setOffCode(e.target.value)}
+                  required
+                />
+                <Button type="submit" variant="danger" isLoading={busy}>{tr('Tắt app xác thực', 'Turn off')}</Button>
+              </form>
+            )}
+          </Card>
+        )}
       </div>
-    </div>
+      <ReauthDialog {...dialogProps} />
+    </Layout>
   );
 }

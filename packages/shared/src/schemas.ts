@@ -11,11 +11,6 @@ export const isoDateSchema = z
 
 const dateTimeSchema = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'Invalid date-time');
 
-export const loginRequestSchema = z.object({
-  email: z.string().min(1).max(254),
-  password: z.string().min(1).max(1024),
-});
-
 export const totpVerifyRequestSchema = z.object({
   code: z.string().regex(/^\d{6}$/, 'Code must be 6 digits'),
 });

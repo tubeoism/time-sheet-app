@@ -3,7 +3,8 @@ import type { RequestItem } from '@time-sheet/shared';
 import { useAcknowledge, useBatchApprove, useInbox, useRecentlyApproved, useRequestAction, useRevoke } from '../hooks/useRequests';
 import { useAuth } from '../hooks/useAuth';
 import { isCancelled, useReauth } from '../hooks/useReauth';
-import { ACK_LABELS, describeRequest, isBatchable } from '../lib/requests';
+import { ackLabel, describeRequest, isBatchable } from '../lib/requests';
+import { fmtDate, fmtTime, tr, useLang } from '../lib/i18n';
 import { getErrorMessage } from '../lib/errors';
 import Layout from '../components/Layout';
 import ReauthDialog from '../components/ReauthDialog';
@@ -19,27 +20,29 @@ function askReason(question: string, required: boolean): string | null | undefin
     if (answer === null) return null;
     if (answer.trim()) return answer.trim();
     if (!required) return undefined;
-    window.alert('A reason is required.');
+    window.alert(tr('Vui lòng ghi lý do.', 'A reason is required.'));
   }
 }
 
 function RequestLine({ r }: { r: RequestItem }) {
+  useLang();
   return (
     <div className="text-sm">
       <p className="font-medium text-gray-900 flex flex-wrap items-center gap-2">
         {r.requester_name}
-        {r.needs_hr ? <Badge color="yellow">Reported over 3 working days late</Badge> : null}
-        {r.manager_ack ? <Badge color={r.manager_ack === 'disagreed' ? 'red' : 'green'}>{ACK_LABELS[r.manager_ack]}</Badge> : null}
+        {r.needs_hr ? <Badge color="yellow">{tr('Báo muộn quá 3 ngày làm việc', 'Reported over 3 working days late')}</Badge> : null}
+        {r.manager_ack ? <Badge color={r.manager_ack === 'disagreed' ? 'red' : 'green'}>{ackLabel(r.manager_ack)}</Badge> : null}
       </p>
       <p className="text-gray-700">{describeRequest(r)}</p>
       {r.reason && <p className="text-gray-500">“{r.reason}”</p>}
-      {r.manager_ack_note && <p className="text-gray-500">Manager: “{r.manager_ack_note}”</p>}
-      <p className="text-xs text-gray-400">Sent {new Date(r.created_at).toLocaleString()}</p>
+      {r.manager_ack_note && <p className="text-gray-500">{tr('Quản lý', 'Manager')}: “{r.manager_ack_note}”</p>}
+      <p className="text-xs text-gray-400">{tr('Gửi lúc', 'Sent')} {fmtTime(r.created_at)} {fmtDate(r.created_at)}</p>
     </div>
   );
 }
 
 export default function Approvals() {
+  useLang();
   const { user } = useAuth();
   const isDirector = user?.role === 'director';
   const { data: inbox = [], isLoading } = useInbox();
@@ -63,7 +66,7 @@ export default function Approvals() {
     reset();
     let note: string | undefined;
     if (kind === 'reject') {
-      const answer = askReason('Reason for rejecting (required; the requester sees it and it is kept for later):', true);
+      const answer = askReason(tr('Lý do từ chối (bắt buộc; người gửi đơn sẽ thấy và được lưu lại):', 'Reason for rejecting (required; the requester sees it and it is kept for later):'), true);
       if (answer === null) return;
       note = answer;
     }
@@ -71,7 +74,7 @@ export default function Approvals() {
       await action.mutateAsync({ id, action: kind, note });
       setSelected((s) => s.filter((x) => x !== id));
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not save the decision'));
+      setError(getErrorMessage(err, tr('Không lưu được quyết định.', 'Could not save the decision.')));
     }
   }
 
@@ -79,26 +82,26 @@ export default function Approvals() {
     reset();
     let note: string | undefined;
     if (kind === 'disagreed') {
-      const answer = askReason('Why do you disagree? (required; the Director sees it)', true);
+      const answer = askReason(tr('Vì sao anh/chị không đồng ý? (bắt buộc; Giám đốc sẽ thấy)', 'Why do you disagree? (required; the Director sees it)'), true);
       if (answer === null) return;
       note = answer;
     }
     try {
       await acknowledge.mutateAsync({ id, ack: kind, note });
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not save'));
+      setError(getErrorMessage(err, tr('Không lưu được.', 'Could not save.')));
     }
   }
 
   async function revokeOne(id: number) {
     reset();
-    const note = askReason('Reason for revoking this approved request (required; the balance is given back):', true);
+    const note = askReason(tr('Lý do huỷ duyệt đơn này (bắt buộc; số ngày phép sẽ được hoàn lại):', 'Reason for revoking this approved request (required; the balance is given back):'), true);
     if (!note) return;
     try {
       await withReauth(() => revoke.mutateAsync({ id, note }));
-      setMessage('Revoked. The balance was given back.');
+      setMessage(tr('Đã huỷ duyệt. Số ngày phép đã được hoàn lại.', 'Revoked. The balance was given back.'));
     } catch (err) {
-      if (!isCancelled(err)) setError(getErrorMessage(err, 'Could not revoke'));
+      if (!isCancelled(err)) setError(getErrorMessage(err, tr('Không huỷ duyệt được.', 'Could not revoke.')));
     }
   }
 
@@ -107,9 +110,12 @@ export default function Approvals() {
     try {
       const res = await batch.mutateAsync(selected);
       setSelected([]);
-      setMessage(`Approved ${res.approved.length}${res.skipped.length ? `, skipped ${res.skipped.length}` : ''}.`);
+      setMessage(tr(
+        `Đã duyệt ${res.approved.length} đơn${res.skipped.length ? `, bỏ qua ${res.skipped.length}` : ''}.`,
+        `Approved ${res.approved.length}${res.skipped.length ? `, skipped ${res.skipped.length}` : ''}.`
+      ));
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not approve'));
+      setError(getErrorMessage(err, tr('Không duyệt được.', 'Could not approve.')));
     }
   }
 
@@ -126,7 +132,7 @@ export default function Approvals() {
           {(isDirector || toDecide.length > 0) && (
             <Card className="p-6">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <h2 className="text-lg font-medium text-gray-900">Waiting for your decision</h2>
+                <h2 className="text-lg font-medium text-gray-900">{tr('Chờ anh/chị duyệt', 'Waiting for your decision')}</h2>
                 {batchable.length > 0 && (
                   <div className="flex items-center gap-3 text-sm">
                     <label className="flex items-center gap-1">
@@ -135,16 +141,16 @@ export default function Approvals() {
                         checked={selected.length === batchable.length}
                         onChange={(e) => setSelected(e.target.checked ? batchable.map((r) => r.id) : [])}
                       />
-                      Select all late/early ≤ 60 min
+                      {tr('Chọn tất cả đơn muộn/sớm ≤ 60 phút', 'Select all late/early ≤ 60 min')}
                     </label>
                     <Button size="sm" disabled={!selected.length} isLoading={batch.isPending} onClick={approveSelected}>
-                      Approve selected ({selected.length})
+                      {tr('Duyệt các đơn đã chọn', 'Approve selected')} ({selected.length})
                     </Button>
                   </div>
                 )}
               </div>
               {toDecide.length === 0 ? (
-                <p className="text-sm text-gray-500">Nothing is waiting for your decision.</p>
+                <p className="text-sm text-gray-500">{tr('Không có đơn nào chờ duyệt.', 'Nothing is waiting for your decision.')}</p>
               ) : (
                 <ul className="divide-y divide-gray-200">
                   {toDecide.map((r) => (
@@ -161,8 +167,8 @@ export default function Approvals() {
                         <RequestLine r={r} />
                       </div>
                       <div className="flex gap-2">
-                        <Button size="sm" onClick={() => decide(r.id, 'approve')}>Approve</Button>
-                        <Button size="sm" variant="secondary" onClick={() => decide(r.id, 'reject')}>Reject</Button>
+                        <Button size="sm" onClick={() => decide(r.id, 'approve')}>{tr('Duyệt', 'Approve')}</Button>
+                        <Button size="sm" variant="secondary" onClick={() => decide(r.id, 'reject')}>{tr('Từ chối', 'Reject')}</Button>
                       </div>
                     </li>
                   ))}
@@ -173,18 +179,18 @@ export default function Approvals() {
 
           {(!isDirector || toAcknowledge.length > 0) && (
             <Card className="p-6">
-              <h2 className="text-lg font-medium text-gray-900 mb-1">Your team: to acknowledge</h2>
-              <p className="text-sm text-gray-500 mb-4">A Director makes the final decision. Your acknowledgement, or your reason for disagreeing, is shown to them.</p>
+              <h2 className="text-lg font-medium text-gray-900 mb-1">{tr('Nhóm của anh/chị: cần xác nhận', 'Your team: to acknowledge')}</h2>
+              <p className="text-sm text-gray-500 mb-4">{tr('Giám đốc duyệt cuối. Xác nhận của anh/chị, hoặc lý do không đồng ý, sẽ hiện cho Giám đốc.', 'A Director makes the final decision. Your acknowledgement, or your reason for disagreeing, is shown to them.')}</p>
               {toAcknowledge.length === 0 ? (
-                <p className="text-sm text-gray-500">Nothing is waiting for you.</p>
+                <p className="text-sm text-gray-500">{tr('Không có đơn nào chờ anh/chị.', 'Nothing is waiting for you.')}</p>
               ) : (
                 <ul className="divide-y divide-gray-200">
                   {toAcknowledge.map((r) => (
                     <li key={r.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
                       <RequestLine r={r} />
                       <div className="flex gap-2">
-                        <Button size="sm" onClick={() => ack(r.id, 'acknowledged')}>Acknowledge</Button>
-                        <Button size="sm" variant="secondary" onClick={() => ack(r.id, 'disagreed')}>Disagree</Button>
+                        <Button size="sm" onClick={() => ack(r.id, 'acknowledged')}>{tr('Xác nhận', 'Acknowledge')}</Button>
+                        <Button size="sm" variant="secondary" onClick={() => ack(r.id, 'disagreed')}>{tr('Không đồng ý', 'Disagree')}</Button>
                       </div>
                     </li>
                   ))}
@@ -195,16 +201,16 @@ export default function Approvals() {
 
           {isDirector && (
             <Card className="p-6">
-              <h2 className="text-lg font-medium text-gray-900 mb-1">Recently approved</h2>
-              <p className="text-sm text-gray-500 mb-4">Revoking gives the leave balance back and asks you to confirm with a new code.</p>
+              <h2 className="text-lg font-medium text-gray-900 mb-1">{tr('Đã duyệt gần đây', 'Recently approved')}</h2>
+              <p className="text-sm text-gray-500 mb-4">{tr('Huỷ duyệt sẽ hoàn lại ngày phép và cần xác nhận bằng mã mới.', 'Revoking gives the leave balance back and asks you to confirm with a new code.')}</p>
               {approved.length === 0 ? (
-                <p className="text-sm text-gray-500">No approved requests yet.</p>
+                <p className="text-sm text-gray-500">{tr('Chưa có đơn nào được duyệt.', 'No approved requests yet.')}</p>
               ) : (
                 <ul className="divide-y divide-gray-200">
                   {approved.map((r) => (
                     <li key={r.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
                       <RequestLine r={r} />
-                      <Button size="sm" variant="ghost" onClick={() => revokeOne(r.id)} disabled={r.user_id === user?.id}>Revoke</Button>
+                      <Button size="sm" variant="ghost" onClick={() => revokeOne(r.id)} disabled={r.user_id === user?.id}>{tr('Huỷ duyệt', 'Revoke')}</Button>
                     </li>
                   ))}
                 </ul>
