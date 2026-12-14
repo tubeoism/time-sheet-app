@@ -17,6 +17,7 @@ import { getReauth } from '../lib/session';
 import { nowIso } from '../lib/time';
 import * as usersRepo from '../db/users.repo';
 import * as auditRepo from '../db/audit.repo';
+import * as identitiesRepo from '../db/identities.repo';
 import * as policyRepo from '../db/policy.repo';
 import * as ledgerRepo from '../db/ledger.repo';
 import { wouldCreateManagerCycle } from '../domain/requests';
@@ -71,8 +72,11 @@ const VIEW = ['admin', 'hr', 'director'];
 
 staffRoutes.get('/users', requireRole(...VIEW), async (c) => {
   const users = await usersRepo.listAll(c.env);
-  const leave = await leaveOverview(c.env, users);
-  return c.json(users.map((u) => ({ ...usersRepo.toStaffUser(u), leave: leave.get(u.id) })));
+  const [leave, zalo] = await Promise.all([leaveOverview(c.env, users), identitiesRepo.listByProvider(c.env, 'zalo')]);
+  return c.json(users.map((u) => {
+    const z = zalo.get(u.id);
+    return { ...usersRepo.toStaffUser(u), zalo: z ? { display_name: z.display_name, linked_at: z.linked_at } : null, leave: leave.get(u.id) };
+  }));
 });
 
 staffRoutes.post('/users', requireRole('admin', 'hr'), async (c) => {

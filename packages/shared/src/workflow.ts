@@ -69,6 +69,8 @@ export interface StaffUser {
   phone: string | null;
   hire_date: string | null;
   totp_enabled: number;
+  /** Linked Zalo account, if any (list view only). */
+  zalo?: { display_name: string | null; linked_at: string } | null;
   /** Annual leave days: approved and usable today, and held by pending requests. */
   leave?: { available: number; pending: number };
 }

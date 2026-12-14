@@ -8,7 +8,7 @@ export interface ClientMeta {
   requestId: string;
 }
 
-/** Channel is fixed to "web" until Zalo/other clients ship; never trust a client-supplied value. */
+/** Channel is fixed to "web" (Zalo sign-in happens in the browser too); never trust a client-supplied value. */
 export function clientMeta(c: Context<AppEnv>): ClientMeta {
   const ua = c.req.header('User-Agent');
   return {

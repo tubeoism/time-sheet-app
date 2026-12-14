@@ -1,5 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import type { AuthProvidersResponse } from '@time-sheet/shared';
+import { api } from '../lib/api';
 import { useAuth } from '../hooks/useAuth';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -8,9 +11,30 @@ import LangToggle from '../components/LangToggle';
 import { getErrorMessage } from '../lib/errors';
 import { useLang } from '../lib/i18n';
 
-// Everyone signs in with a 6-digit code sent to their work email.
+// Everyone signs in with a 6-digit code sent to their work email, or with a
+// Zalo account they linked from Security (when Zalo sign-in is set up).
 export default function Login() {
   const { tr } = useLang();
+  const [params] = useSearchParams();
+  const { data: providers } = useQuery({
+    queryKey: ['auth', 'providers'],
+    queryFn: async () => (await api.get<AuthProvidersResponse>('/auth/providers')).data,
+    staleTime: 5 * 60 * 1000,
+  });
+  const zaloResult = params.get('zalo');
+  const zaloMessage =
+    zaloResult === 'not_linked'
+      ? tr(
+          'Tài khoản Zalo này chưa liên kết với ai trong công ty. Anh/chị đăng nhập bằng mã email, rồi liên kết Zalo trong Bảo mật.',
+          'This Zalo account is not linked to anyone here. Sign in with an email code, then link Zalo in Security.'
+        )
+      : zaloResult === 'cancelled'
+        ? tr('Đã huỷ đăng nhập bằng Zalo.', 'Zalo sign-in was cancelled.')
+        : zaloResult === 'off'
+          ? tr('Đăng nhập bằng Zalo chưa được bật.', 'Zalo sign-in is not switched on.')
+          : zaloResult
+            ? tr('Không đăng nhập được bằng Zalo. Anh/chị thử lại, hoặc dùng mã email.', 'Zalo sign-in did not work. Try again, or use an email code.')
+            : '';
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -63,6 +87,7 @@ export default function Login() {
         </div>
 
         {error && <div className="bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
+        {!error && zaloMessage && <div className="bg-amber-50 text-amber-800 p-3 rounded text-sm">{zaloMessage}</div>}
 
         {step === 'email' ? (
           <form onSubmit={sendCode} className="space-y-4">
@@ -77,6 +102,19 @@ export default function Login() {
               required
             />
             <Button type="submit" className="w-full" isLoading={busy}>{tr('Gửi mã', 'Send code')}</Button>
+            {providers?.zalo && (
+              <>
+                <div className="flex items-center gap-3 text-xs text-gray-400">
+                  <span className="h-px flex-1 bg-gray-200" />{tr('hoặc', 'or')}<span className="h-px flex-1 bg-gray-200" />
+                </div>
+                <a
+                  href={`${api.defaults.baseURL}/auth/zalo/login`}
+                  className="flex w-full items-center justify-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                >
+                  {tr('Đăng nhập bằng Zalo', 'Sign in with Zalo')}
+                </a>
+              </>
+            )}
           </form>
         ) : (
           <form onSubmit={verify} className="space-y-4">

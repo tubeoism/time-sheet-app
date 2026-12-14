@@ -87,6 +87,27 @@ Further staff are added on the **Nhân sự** (Staff) screen, one by one or from
 3. Check in and check out; the dashboard shows today's local date and the minutes.
 4. Next morning, `/api/health` reports the previous day as closed.
 
+## 7. Zalo sign-in (optional)
+
+Staff can link a Zalo account under **Bảo mật** (Security) and then sign in
+with it, next to the email code. Sensitive actions still ask for an email code
+or the authenticator app. Only Zalo's id for this app and the display name are
+stored (table `user_identities`, migration 0007); Zalo's tokens are not.
+
+1. Apply migration 0007 before deploying this code (the Staff list reads the new table).
+2. On Zalo for Developers (developers.zalo.me), create an app, add the
+   **Đăng nhập với Zalo** (Login with Zalo) product and set its callback URL to
+   `https://ts.fc.io.vn/api/auth/zalo/callback`. Activate the app so that
+   staff, not only its admins, can use it.
+3. In the Cloudflare dashboard, Workers & Pages → `time-sheet-worker-production`
+   → Settings → Variables and Secrets, add `ZALO_APP_ID` and `ZALO_APP_SECRET`
+   (Zalo's App ID and Secret key), both of type **Secret** so that the next
+   build's deploy does not remove them. Or from a terminal:
+   `npx wrangler secret put ZALO_APP_ID $W` and the same for `ZALO_APP_SECRET`.
+
+Until both are set the Zalo button stays hidden and everything works by email code.
+To switch Zalo off again, delete the two secrets; existing links stay in the table.
+
 ## Rollback
 
 The database starts empty, so nothing is lost by undoing a deploy:

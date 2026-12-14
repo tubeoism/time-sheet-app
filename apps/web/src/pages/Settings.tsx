@@ -1,5 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
+import { useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { ZaloStatusResponse } from '@time-sheet/shared';
+import { api } from '../lib/api';
+import { fmtDate } from '../lib/i18n';
 import { useAuth } from '../hooks/useAuth';
 import { isCancelled, useReauth } from '../hooks/useReauth';
 import ReauthDialog from '../components/ReauthDialog';
@@ -78,11 +83,13 @@ export default function Settings() {
           <h1 className="text-lg font-medium text-gray-900 mb-1">{tr('Đăng nhập', 'Sign-in')}</h1>
           <p className="text-sm text-gray-600">
             {tr(
-              'Anh/chị đăng nhập bằng mã 6 số gửi tới email công ty. Không cần mật khẩu.',
-              'You sign in with a 6-digit code sent to your work email. No password is needed.'
+              'Anh/chị đăng nhập bằng mã 6 số gửi tới email công ty, hoặc bằng Zalo đã liên kết. Không cần mật khẩu.',
+              'You sign in with a 6-digit code sent to your work email, or with a linked Zalo account. No password is needed.'
             )}
           </p>
         </Card>
+
+        <ZaloCard />
 
         {isAdmin && (
           <Card>
@@ -147,5 +154,99 @@ export default function Settings() {
       </div>
       <ReauthDialog {...dialogProps} />
     </Layout>
+  );
+}
+
+// Zalo is a second way to sign in. Linking needs a fresh email code (or the
+// authenticator app) and then a trip to Zalo; Zalo sends the browser back here
+// with ?zalo=<result>.
+function ZaloCard() {
+  const { tr } = useLang();
+  const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const { withReauth, dialogProps } = useReauth();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const { data } = useQuery({
+    queryKey: ['auth', 'zalo-status'],
+    queryFn: async () => (await api.get<ZaloStatusResponse>('/auth/zalo/status')).data,
+  });
+
+  const result = params.get('zalo');
+  const notice: { ok: boolean; text: string } | null =
+    result === 'linked'
+      ? { ok: true, text: tr('Đã liên kết Zalo. Lần sau anh/chị có thể đăng nhập bằng Zalo.', 'Zalo is linked. Next time you can sign in with Zalo.') }
+      : result === 'already'
+        ? { ok: false, text: tr('Tài khoản đã có một Zalo liên kết. Gỡ liên kết cũ trước nếu muốn đổi.', 'A Zalo account is already linked. Unlink it first to change it.') }
+        : result === 'taken'
+          ? { ok: false, text: tr('Tài khoản Zalo này đã liên kết với người khác trong công ty.', 'This Zalo account is already linked to someone else here.') }
+          : result === 'cancelled'
+            ? { ok: false, text: tr('Đã huỷ liên kết Zalo.', 'Zalo linking was cancelled.') }
+            : result
+              ? { ok: false, text: tr('Không liên kết được Zalo. Anh/chị thử lại.', 'Could not link Zalo. Please try again.') }
+              : null;
+
+  function clearNotice() {
+    if (params.has('zalo')) {
+      const next = new URLSearchParams(params);
+      next.delete('zalo');
+      setParams(next, { replace: true });
+    }
+  }
+
+  async function link() {
+    setError('');
+    clearNotice();
+    setBusy(true);
+    try {
+      const { url } = await withReauth(async () => (await api.post<{ url: string }>('/auth/zalo/link/start')).data);
+      window.location.assign(url);
+    } catch (err) {
+      if (!isCancelled(err)) setError(getErrorMessage(err, tr('Không bắt đầu liên kết được.', 'Could not start linking.')));
+      setBusy(false);
+    }
+  }
+
+  async function unlink() {
+    if (!window.confirm(tr('Gỡ liên kết Zalo? Anh/chị vẫn đăng nhập được bằng mã email.', 'Unlink Zalo? You can still sign in with an email code.'))) return;
+    setError('');
+    clearNotice();
+    setBusy(true);
+    try {
+      await api.delete('/auth/zalo/link');
+      await qc.invalidateQueries({ queryKey: ['auth', 'zalo-status'] });
+    } catch (err) {
+      setError(getErrorMessage(err, tr('Không gỡ được liên kết.', 'Could not unlink.')));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!data || (!data.enabled && !data.linked)) return null;
+  return (
+    <Card>
+      <h2 className="text-lg font-medium text-gray-900 mb-1">Zalo</h2>
+      <p className="text-sm text-gray-500 mb-4">
+        {tr(
+          'Liên kết Zalo để đăng nhập nhanh, bên cạnh mã email. Các thao tác quan trọng vẫn hỏi mã email hoặc app xác thực.',
+          'Link Zalo for a quicker sign-in, next to the email code. Important actions still ask for an email code or the authenticator app.'
+        )}
+      </p>
+      {notice && <div className={`mb-4 p-3 rounded text-sm ${notice.ok ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-800'}`}>{notice.text}</div>}
+      {error && <div className="mb-4 bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
+      {data.linked ? (
+        <div className="space-y-3">
+          <p className="text-sm">
+            {tr('Đã liên kết', 'Linked')}
+            {data.linked.display_name && <> {tr('với', 'to')} <span className="font-medium">{data.linked.display_name}</span></>}
+            {' '}{tr('từ', 'since')} {fmtDate(data.linked.linked_at.slice(0, 10))}.
+          </p>
+          <Button variant="secondary" onClick={unlink} isLoading={busy}>{tr('Gỡ liên kết Zalo', 'Unlink Zalo')}</Button>
+        </div>
+      ) : data.enabled ? (
+        <Button variant="secondary" onClick={link} isLoading={busy}>{tr('Liên kết Zalo', 'Link Zalo')}</Button>
+      ) : null}
+      <ReauthDialog {...dialogProps} />
+    </Card>
   );
 }

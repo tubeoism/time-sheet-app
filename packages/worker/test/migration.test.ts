@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { testEnv } from './helpers';
 
 const TABLES_CHILD_FIRST = [
-  'notifications', 'otp_challenges', 'balance_ledger', 'requests', 'leave_policies', 'holidays',
+  'user_identities', 'notifications', 'otp_challenges', 'balance_ledger', 'requests', 'leave_policies', 'holidays',
   'audit_log', 'app_settings', 'timesheets', 'leave_requests', 'attendance_days', 'attendance_raw_logs',
   'report_periods', 'work_schedules', 'projects', 'clients', 'shifts', 'departments', 'users',
 ];
@@ -14,7 +14,7 @@ async function run(queries: string[]): Promise<void> {
 describe('migration 0003', () => {
   it('upgrades a database that already holds 0001+0002 data without losing rows', async () => {
     const byName = Object.fromEntries(testEnv.TEST_MIGRATIONS.map((m) => [m.name, m.queries]));
-    expect(Object.keys(byName).sort()).toEqual(['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql', '0004_workflow.sql', '0005_directors_clients.sql', '0006_work_schedules.sql']);
+    expect(Object.keys(byName).sort()).toEqual(['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql', '0004_workflow.sql', '0005_directors_clients.sql', '0006_work_schedules.sql', '0007_user_identities.sql']);
 
     for (const t of TABLES_CHILD_FIRST) await testEnv.DB.prepare(`DROP TABLE IF EXISTS ${t}`).run();
     await run(byName['0001_baseline.sql']);
@@ -110,5 +110,24 @@ describe('migration 0006', () => {
     expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM work_schedules').first()).toEqual({ n: 0 });
     await testEnv.DB.prepare(`INSERT INTO work_schedules (effective_from, days, created_at) VALUES ('2027-01-01', '[]', 'x')`).run();
     await expect(testEnv.DB.prepare(`INSERT INTO work_schedules (effective_from, days, created_at) VALUES ('2027-01-01', '[]', 'y')`).run()).rejects.toThrow();
+  });
+});
+
+describe('migration 0007', () => {
+  it('adds linked sign-in accounts without touching users', async () => {
+    const byName = Object.fromEntries(testEnv.TEST_MIGRATIONS.map((m) => [m.name, m.queries]));
+    for (const t of TABLES_CHILD_FIRST) await testEnv.DB.prepare(`DROP TABLE IF EXISTS ${t}`).run();
+    for (const n of ['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql', '0004_workflow.sql', '0005_directors_clients.sql', '0006_work_schedules.sql']) await run(byName[n]);
+    await testEnv.DB.prepare("INSERT INTO users (email, full_name, role) VALUES ('a@example.com', 'A', 'employee')").run();
+    await testEnv.DB.prepare("INSERT INTO users (email, full_name, role) VALUES ('b@example.com', 'B', 'employee')").run();
+
+    await run(byName['0007_user_identities.sql']);
+
+    expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM users').first()).toEqual({ n: 2 });
+    const add = (userId: number, zaloId: string) =>
+      testEnv.DB.prepare("INSERT INTO user_identities (user_id, provider, provider_user_id, linked_at) VALUES (?, 'zalo', ?, 'x')").bind(userId, zaloId).run();
+    await add(1, 'z1');
+    await expect(add(2, 'z1')).rejects.toThrow(); // one Zalo account, one user
+    await expect(add(1, 'z2')).rejects.toThrow(); // one Zalo account per user
   });
 });

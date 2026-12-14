@@ -10,4 +10,8 @@ export interface Env {
   EMAIL_FROM_NAME?: string;
   /** Public site URL used in email links, e.g. https://ts.fc.io.vn */
   APP_URL?: string;
+  /** Zalo for Developers app. Zalo sign-in is on only when both are set (and APP_URL). */
+  ZALO_APP_ID?: string;
+  /** Zalo app secret key (secret). */
+  ZALO_APP_SECRET?: string;
 }
