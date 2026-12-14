@@ -4,6 +4,7 @@ import * as auditRepo from '../db/audit.repo';
 import { computeDayStatus, earlyMinutes, lateMinutes, workMinutes } from '../domain/attendance';
 import { ApiError } from '../lib/errors';
 import { nowIso, workDateOf } from '../lib/time';
+import { workCalendar } from './calendar';
 
 export interface RequestMeta {
   ip: string | null;
@@ -57,7 +58,10 @@ export async function checkOut(env: Env, userId: number, meta: RequestMeta, now:
   if (record.is_locked) throw new ApiError(409, 'day_locked', 'This day is locked');
 
   const shiftRow = record.shift_id ? await attendanceRepo.getShiftById(env, record.shift_id) : null;
-  const rules = shiftRow ? attendanceRepo.toShiftRules(shiftRow) : null;
+  const baseRules = shiftRow ? attendanceRepo.toShiftRules(shiftRow) : null;
+  // A morning-only day (e.g. a half Saturday) ends earlier than the shift.
+  const halfDayEnd = baseRules ? (await workCalendar(env)).endTimeOverride(workDate) : null;
+  const rules = baseRules && halfDayEnd ? { ...baseRules, endTime: halfDayEnd } : baseRules;
   const totalWork = rules ? workMinutes(record.first_in, now, rules) : 0;
   const early = rules ? earlyMinutes(now, rules) : 0;
   const status = computeDayStatus({

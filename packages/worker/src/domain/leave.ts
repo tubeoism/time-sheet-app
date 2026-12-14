@@ -79,16 +79,18 @@ export function bucketExpiry(year: number, carryMonths: number): string {
  */
 export function countLeaveDays(
   input: { start: string; end: string; halfDay: HalfDay },
-  isWorkingDay: (date: string) => boolean
+  /** true/false, or the day's weight (1 = full day, 0.5 = morning-only day, 0 = off). */
+  dayWeight: (date: string) => boolean | number
 ): number {
+  const weight = (d: string) => Number(dayWeight(d));
   if (input.end < input.start) throw new Error('end before start');
   if (input.halfDay) {
     if (input.start !== input.end) throw new Error('half day must be a single day');
-    return isWorkingDay(input.start) ? 0.5 : 0;
+    return weight(input.start) > 0 ? 0.5 : 0;
   }
   let days = 0;
   for (let d = input.start; d <= input.end; d = addDays(d, 1)) {
-    if (isWorkingDay(d)) days += 1;
+    days += weight(d);
     if (days > 366) throw new Error('range too long');
   }
   return days;

@@ -6,14 +6,18 @@ import Dashboard from './pages/Dashboard';
 import Settings from './pages/Settings';
 import Approvals from './pages/Approvals';
 import Staff from './pages/Staff';
+import Stats from './pages/Stats';
+import AdminSettings from './pages/AdminSettings';
+import { useLang } from './lib/i18n';
 import { useAuth } from './hooks/useAuth';
 
 function ProtectedRoute({ children }: PropsWithChildren) {
   const { user, isLoading } = useAuth();
   const location = useLocation();
+  const { tr } = useLang();
 
   if (isLoading) {
-    return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+    return <div className="min-h-screen flex items-center justify-center">{tr('Đang tải…', 'Loading…')}</div>;
   }
 
   if (!user) {
@@ -48,6 +52,22 @@ function App() {
         element={
           <ProtectedRoute>
             <Staff />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/stats"
+        element={
+          <ProtectedRoute>
+            <Stats />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/settings"
+        element={
+          <ProtectedRoute>
+            <AdminSettings />
           </ProtectedRoute>
         }
       />

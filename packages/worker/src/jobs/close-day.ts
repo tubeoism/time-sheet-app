@@ -1,7 +1,8 @@
 import type { Env } from '../env';
 import * as attendanceRepo from '../db/attendance.repo';
 import * as auditRepo from '../db/audit.repo';
-import { computeDayStatus, isWorkday } from '../domain/attendance';
+import { computeDayStatus } from '../domain/attendance';
+import { workCalendar } from '../services/calendar';
 import { addDays, nowIso, workDateOf } from '../lib/time';
 
 export interface CloseDayResult {
@@ -19,8 +20,8 @@ export interface CloseDayResult {
  */
 export async function closeDay(env: Env, workDate: string, now: string = nowIso()): Promise<CloseDayResult> {
   const shiftRow = await attendanceRepo.getActiveShift(env);
-  const holiday = await env.DB.prepare('SELECT 1 AS x FROM holidays WHERE date = ?').bind(workDate).first();
-  const workday = !holiday && (shiftRow ? isWorkday(workDate, attendanceRepo.toShiftRules(shiftRow)) : true);
+  // Holidays and the work week (with its history) decide whether the day counts.
+  const workday = (await workCalendar(env)).weight(workDate) > 0;
 
   const { results: rows } = await env.DB.prepare('SELECT * FROM attendance_days WHERE date = ?')
     .bind(workDate)

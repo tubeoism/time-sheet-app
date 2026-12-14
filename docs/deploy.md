@@ -72,15 +72,18 @@ npm run bootstrap -w worker -- --apply # same, and runs the SQL on the remote D1
 
 It inserts the standard shift (08:30–17:30, lunch 12:00 for 60 minutes, 15 minutes
 grace, Monday–Friday) if none exists, and one admin. Delete
-`packages/worker/bootstrap-out/` afterwards. First login asks the admin to enrol TOTP.
+`packages/worker/bootstrap-out/` afterwards. The script still asks for a password
+because the column exists, but nobody signs in with it: everyone signs in with a
+one-time code sent to their email (needs the Brevo key). To change company
+settings (cut-off day, work week, work hours, privileged roles) the admin first
+sets up an authenticator app under **Bảo mật** (Security).
 
-Until a user-management screen exists, further employees are added with
-`npx wrangler d1 execute time-sheet-prod --remote $W --command "INSERT INTO users ..."`.
+Further staff are added on the **Nhân sự** (Staff) screen, one by one or from a CSV file.
 
 ## 6. Smoke test
 
 1. `curl -s https://ts.fc.io.vn/api/health` returns JSON.
-2. Log in at `https://ts.fc.io.vn`, enrol TOTP, log out and in again.
+2. Sign in at `https://ts.fc.io.vn` with the code from your email, log out and in again.
 3. Check in and check out; the dashboard shows today's local date and the minutes.
 4. Next morning, `/api/health` reports the previous day as closed.
 

@@ -33,6 +33,11 @@ export async function reauthCookieFor(userId: number): Promise<string> {
   return `reauth=${await createReauthToken(userId, testEnv.JWT_SECRET)}`;
 }
 
+/** The same, confirmed with the authenticator app (admin settings). */
+export async function totpReauthCookieFor(userId: number): Promise<string> {
+  return `reauth=${await createReauthToken(userId, testEnv.JWT_SECRET, 'totp')}`;
+}
+
 export const both = (...cookies: string[]): string => cookies.join('; ');
 
 export async function cookieFor(userId: number, role = 'employee'): Promise<string> {

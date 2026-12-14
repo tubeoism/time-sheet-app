@@ -85,7 +85,7 @@ export async function clearTotp(env: Env, userId: number): Promise<void> {
 }
 
 export function toPublicUser(row: UserRow): User {
-  return { id: row.id, email: row.email, full_name: row.full_name, role: row.role };
+  return { id: row.id, email: row.email, full_name: row.full_name, role: row.role, totp_enabled: Boolean(row.totp_enabled) };
 }
 
 /** Never includes the password hash or TOTP secret. */

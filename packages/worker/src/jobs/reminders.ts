@@ -19,24 +19,27 @@ export interface ReminderResult {
 
 type Pending = RequestItem & { manager_id: number | null; requester_name: string };
 
+// Emails are in Vietnamese (P1.2).
 const KIND_LABEL: Record<string, string> = {
-  leave: 'Leave',
-  late_arrival: 'Late arrival',
-  early_leave: 'Early leave',
-  makeup: 'Make-up time',
+  leave: 'Nghỉ phép',
+  late_arrival: 'Đi muộn',
+  early_leave: 'Về sớm',
+  makeup: 'Làm bù',
 };
 
-const ACK_LABEL: Record<string, string> = { acknowledged: 'manager acknowledged', disagreed: 'manager disagreed' };
+const ACK_LABEL: Record<string, string> = { acknowledged: 'quản lý đã xác nhận', disagreed: 'quản lý không đồng ý' };
+
+const vnDate = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
 
 function line(r: Pending, opts: { overdue?: boolean; ack?: boolean } = {}): string {
   const what = KIND_LABEL[r.kind] ?? r.kind;
-  const when = r.end_date && r.end_date !== r.start_date ? `${r.start_date} to ${r.end_date}` : r.start_date;
-  const size = r.days ? `${r.days} day(s)` : r.minutes ? `${r.minutes} min` : '';
+  const when = r.end_date && r.end_date !== r.start_date ? `${vnDate(r.start_date)} đến ${vnDate(r.end_date)}` : vnDate(r.start_date);
+  const size = r.days ? `${r.days} ngày` : r.minutes ? `${r.minutes} phút` : '';
   const notes = [
     opts.ack && r.manager_ack ? ACK_LABEL[r.manager_ack] : null,
-    opts.overdue ? 'waiting 2+ working days' : null,
+    opts.overdue ? 'đã chờ từ 2 ngày làm việc' : null,
   ].filter(Boolean);
-  return `- ${r.requester_name}: ${what}, ${when}${size ? `, ${size}` : ''} (sent ${r.created_at.slice(0, 10)})${notes.length ? ` [${notes.join('; ')}]` : ''}`;
+  return `- ${r.requester_name}: ${what}, ${when}${size ? `, ${size}` : ''} (gửi ngày ${vnDate(r.created_at.slice(0, 10))})${notes.length ? ` [${notes.join('; ')}]` : ''}`;
 }
 
 /**
@@ -86,17 +89,17 @@ export async function sendApprovalReminders(env: Env, scheduledTime: number): Pr
 
     const parts: string[] = [];
     if (decide.length) {
-      parts.push(`These requests are waiting for your decision:\n\n${decide.map((r) => line(r, { overdue: overdueIds.has(r.id), ack: true })).join('\n')}`);
+      parts.push(`Các đơn đang chờ anh/chị duyệt:\n\n${decide.map((r) => line(r, { overdue: overdueIds.has(r.id), ack: true })).join('\n')}`);
     }
     if (ack.length) {
-      parts.push(`These requests from your team are waiting for you to acknowledge (a Director makes the final decision):\n\n${ack.map((r) => line(r)).join('\n')}`);
+      parts.push(`Các đơn của nhóm đang chờ anh/chị xác nhận (Giám đốc duyệt cuối):\n\n${ack.map((r) => line(r)).join('\n')}`);
     }
     const count = new Set([...decide, ...ack].map((r) => r.id)).size;
     const res = await sendEmail(env, {
       to: user.email,
       toName: user.full_name,
-      subject: decide.length ? `${count} request(s) waiting for your decision` : `${count} request(s) from your team to acknowledge`,
-      text: `${parts.join('\n\n')}\n\n${appUrl ? `Open: ${appUrl}/approvals\n` : ''}`,
+      subject: decide.length ? `${count} đơn chờ anh/chị duyệt` : `${count} đơn của nhóm chờ xác nhận`,
+      text: `${parts.join('\n\n')}\n\n${appUrl ? `Mở trang duyệt: ${appUrl}/approvals\n` : ''}`,
     });
     await env.DB.prepare("UPDATE notifications SET status = ?, detail = ? WHERE user_id = ? AND kind = 'approval_digest' AND ref = ?")
       .bind(res.ok ? 'sent' : 'failed', res.ok ? `${count} item(s)` : res.reason, userId, today)

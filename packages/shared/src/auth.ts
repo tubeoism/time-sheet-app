@@ -5,17 +5,9 @@ export interface User {
   email: string;
   full_name: string;
   role: Role;
+  /** Authenticator app set up (admin needs it to change company settings). */
+  totp_enabled?: boolean;
 }
-
-export interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-// A successful password login never returns a full session directly: TOTP is
-// mandatory for every account, so the next step is always either verifying an
-// existing code or completing first-time enrollment.
-export type LoginResponse = { status: 'totp_required' } | { status: 'totp_enrollment_required' };
 
 export interface AuthSuccessResponse {
   user: User;

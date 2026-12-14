@@ -11,11 +11,6 @@ export const isoDateSchema = z
 
 const dateTimeSchema = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'Invalid date-time');
 
-export const loginRequestSchema = z.object({
-  email: z.string().min(1).max(254),
-  password: z.string().min(1).max(1024),
-});
-
 export const totpVerifyRequestSchema = z.object({
   code: z.string().regex(/^\d{6}$/, 'Code must be 6 digits'),
 });
@@ -149,4 +144,38 @@ export const balanceEntrySchema = z.object({
     .max(100)
     .refine((n) => Number.isInteger(n * 2), 'Amount must be in half days'),
   note: z.string().trim().min(1).max(500),
+});
+
+// ---- P1.2 settings (admin, authenticator confirmation required) ----------
+
+const clockSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected HH:MM');
+export const dayKindSchema = z.enum(['full', 'half', 'off', 'alt']);
+
+export const cutoffSchema = z.object({
+  cutoff_day: z.union([z.literal('eom'), z.number().int().min(1).max(28)]),
+});
+
+export const workScheduleSchema = z
+  .object({
+    effective_from: isoDateSchema,
+    /** 7 kinds, Monday first. */
+    days: z.array(dayKindSchema).length(7),
+    half_day_end: clockSchema.default('12:00'),
+    alt_anchor: isoDateSchema.nullable().optional(),
+  })
+  .refine((s) => s.days.some((d) => d !== 'off'), { message: 'At least one working day is needed', path: ['days'] })
+  .refine((s) => !s.days.includes('alt') || Boolean(s.alt_anchor), { message: 'Pick a week when the alternating day is worked', path: ['alt_anchor'] });
+
+export const shiftSettingsSchema = z
+  .object({
+    start_time: clockSchema,
+    end_time: clockSchema,
+    break_start: clockSchema,
+    break_minutes: z.number().int().min(0).max(240),
+    grace_minutes: z.number().int().min(0).max(120),
+  })
+  .refine((s) => s.start_time < s.end_time, { message: 'End time must be after start time', path: ['end_time'] });
+
+export const statsQuerySchema = z.object({
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected YYYY-MM').optional(),
 });

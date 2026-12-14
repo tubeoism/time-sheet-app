@@ -4,7 +4,7 @@ import { testEnv } from './helpers';
 const TABLES_CHILD_FIRST = [
   'notifications', 'otp_challenges', 'balance_ledger', 'requests', 'leave_policies', 'holidays',
   'audit_log', 'app_settings', 'timesheets', 'leave_requests', 'attendance_days', 'attendance_raw_logs',
-  'report_periods', 'projects', 'clients', 'shifts', 'departments', 'users',
+  'report_periods', 'work_schedules', 'projects', 'clients', 'shifts', 'departments', 'users',
 ];
 
 async function run(queries: string[]): Promise<void> {
@@ -14,7 +14,7 @@ async function run(queries: string[]): Promise<void> {
 describe('migration 0003', () => {
   it('upgrades a database that already holds 0001+0002 data without losing rows', async () => {
     const byName = Object.fromEntries(testEnv.TEST_MIGRATIONS.map((m) => [m.name, m.queries]));
-    expect(Object.keys(byName).sort()).toEqual(['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql', '0004_workflow.sql', '0005_directors_clients.sql']);
+    expect(Object.keys(byName).sort()).toEqual(['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql', '0004_workflow.sql', '0005_directors_clients.sql', '0006_work_schedules.sql']);
 
     for (const t of TABLES_CHILD_FIRST) await testEnv.DB.prepare(`DROP TABLE IF EXISTS ${t}`).run();
     await run(byName['0001_baseline.sql']);
@@ -94,5 +94,21 @@ describe('migration 0005', () => {
     expect(await testEnv.DB.prepare('SELECT code, client_id FROM projects').first()).toEqual({ code: 'P1', client_id: null });
     await testEnv.DB.prepare("INSERT INTO clients (code, name, created_at) VALUES ('C1', 'Client 1', 'x')").run();
     await expect(testEnv.DB.prepare("INSERT INTO clients (code, name, created_at) VALUES ('C1', 'Dup', 'x')").run()).rejects.toThrow();
+  });
+});
+
+describe('migration 0006', () => {
+  it('adds the work-week history without touching existing rows', async () => {
+    const byName = Object.fromEntries(testEnv.TEST_MIGRATIONS.map((m) => [m.name, m.queries]));
+    for (const t of TABLES_CHILD_FIRST) await testEnv.DB.prepare(`DROP TABLE IF EXISTS ${t}`).run();
+    for (const n of ['0001_baseline.sql', '0002_departments_and_auth.sql', '0003_foundation.sql', '0004_workflow.sql', '0005_directors_clients.sql']) await run(byName[n]);
+    await testEnv.DB.prepare("INSERT INTO shifts (name, start_time, end_time) VALUES ('Std', '08:30', '17:30')").run();
+
+    await run(byName['0006_work_schedules.sql']);
+
+    expect(await testEnv.DB.prepare('SELECT work_days FROM shifts').first()).toEqual({ work_days: '1,2,3,4,5' });
+    expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM work_schedules').first()).toEqual({ n: 0 });
+    await testEnv.DB.prepare(`INSERT INTO work_schedules (effective_from, days, created_at) VALUES ('2027-01-01', '[]', 'x')`).run();
+    await expect(testEnv.DB.prepare(`INSERT INTO work_schedules (effective_from, days, created_at) VALUES ('2027-01-01', '[]', 'y')`).run()).rejects.toThrow();
   });
 });

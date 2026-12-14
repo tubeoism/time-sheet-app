@@ -74,7 +74,7 @@ async function main(): Promise<void> {
   }
   // On Windows npx is npx.cmd, which execFileSync can only start through a shell.
   execFileSync('npx', args, { stdio: 'inherit', shell: process.platform === 'win32' });
-  console.log(`Done. Log in as ${email}; the app will ask you to enrol TOTP.`);
+  console.log(`Done. Sign in as ${email} with the code emailed to you. Set up an authenticator under Security before changing company settings.`);
 }
 
 main().catch((err: unknown) => {
