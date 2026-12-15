@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import type { TelegramStatusResponse } from '@time-sheet/shared';
+import { telegramMiniAppLoginSchema, type TelegramStatusResponse } from '@time-sheet/shared';
 import type { AppEnv } from '../types';
 import type { Env } from '../env';
 import { requireAuth, requireReauth, requireRole } from '../middleware/auth';
-import { ApiError } from '../lib/errors';
+import { ApiError, parseJsonBody } from '../lib/errors';
+import { InitDataError, verifyInitData } from '../lib/telegram-webapp';
 import { clientMeta } from '../lib/request-meta';
 import { createSession, getSession, setSessionCookie } from '../lib/session';
 import { sameState } from '../lib/zalo';
@@ -113,7 +114,15 @@ telegramRoutes.get('/callback', async (c) => {
   }
 
   const meta = clientMeta(c);
-  const existing = await identitiesRepo.findByProviderId(c.env, PROVIDER, profile.id);
+  let existing = await identitiesRepo.findByProviderId(c.env, PROVIDER, profile.id);
+  if (!existing && profile.sub !== profile.id) {
+    // A link made before links were keyed by the numeric Telegram id: move it.
+    existing = await identitiesRepo.findByProviderId(c.env, PROVIDER, profile.sub);
+    if (existing) {
+      await identitiesRepo.rekey(c.env, existing.id, profile.id);
+      existing = { ...existing, provider_user_id: profile.id };
+    }
+  }
 
   if (flow.mode === 'login') {
     const user = existing ? await usersRepo.findById(c.env, existing.user_id) : null;
@@ -149,6 +158,37 @@ telegramRoutes.get('/callback', async (c) => {
     return redirectTo(c, SECURITY_PAGE, 'taken');
   }
   return redirectTo(c, SECURITY_PAGE, 'linked');
+});
+
+/**
+ * Telegram Mini App: the app opened inside Telegram posts the initData that
+ * Telegram signed. It signs in only a Telegram account already linked from
+ * Security, the same as the "Sign in with Telegram" button.
+ */
+telegramRoutes.post('/miniapp', async (c) => {
+  const cfg = await activeTelegram(c.env);
+  if (!cfg) throw new ApiError(403, 'telegram_off', 'Telegram sign-in is not switched on');
+  const body = await parseJsonBody(c, telegramMiniAppLoginSchema);
+  let tgUser;
+  try {
+    tgUser = await verifyInitData(body.init_data, cfg.clientId);
+  } catch (err) {
+    if (err instanceof InitDataError) throw new ApiError(401, 'telegram_init_data_invalid', `Telegram data rejected: ${err.code}`);
+    throw err;
+  }
+  const link = await identitiesRepo.findByProviderId(c.env, PROVIDER, tgUser.id);
+  const user = link ? await usersRepo.findById(c.env, link.user_id) : null;
+  if (!link || !user || user.status !== 'active') throw new ApiError(403, 'telegram_not_linked', 'This Telegram account is not linked');
+
+  const meta = clientMeta(c);
+  const token = await createSession(user.id, user.email, user.role, c.env.JWT_SECRET);
+  c.header('Set-Cookie', setSessionCookie(token, user.role), { append: true });
+  await identitiesRepo.touchLogin(c.env, link.id, tgUser.name);
+  await auditRepo.write(c.env, {
+    actorId: user.id, action: 'login', entity: 'auth', entityId: user.id, after: { method: 'telegram_miniapp' },
+    channel: meta.channel, ip: meta.ip, requestId: meta.requestId,
+  });
+  return c.json({ user: usersRepo.toPublicUser(user) });
 });
 
 /** Admin and HR can remove someone's Telegram link (lost phone, person left). */

@@ -96,7 +96,10 @@ export function clearFlowCookie(): string {
 }
 
 export interface TelegramProfile {
+  /** Numeric Telegram user id: the same id a Mini App sees, so links are keyed by it. */
   id: string;
+  /** The ID token's opaque subject; older links were stored under it. */
+  sub: string;
   name: string | null;
 }
 
@@ -162,6 +165,8 @@ interface IdTokenClaims {
   iss?: string;
   aud?: string | number | (string | number)[];
   sub?: string | number;
+  /** The numeric Telegram user id (profile scope); the same id Mini Apps get. */
+  id?: string | number;
   exp?: number;
   iat?: number;
   name?: string;
@@ -226,5 +231,9 @@ export async function fetchTelegramProfile(cfg: TelegramConfig, code: string, ve
   const claims = await verifyIdToken(token.id_token, cfg);
   const fullName = claims.name ?? [claims.given_name, claims.family_name].filter(Boolean).join(' ');
   const display = (fullName || claims.preferred_username || '').trim().slice(0, 100);
-  return { id: String(claims.sub), name: display || null };
+  // Keyed by the numeric Telegram user id, so the Mini App (which only knows
+  // that id) finds the same link. `sub` is an opaque id Telegram may make
+  // different from it; links made before this change are keyed by `sub`.
+  const telegramId = claims.id !== undefined && claims.id !== null && String(claims.id) !== '' ? String(claims.id) : String(claims.sub);
+  return { id: telegramId, sub: String(claims.sub), name: display || null };
 }

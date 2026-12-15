@@ -154,6 +154,9 @@ export const dayKindSchema = z.enum(['full', 'half', 'off', 'alt']);
 /** Turns a sign-in method (Zalo, Telegram) on or off for the company. */
 export const signInSwitchSchema = z.object({ enabled: z.boolean() });
 
+/** Telegram Mini App sign-in: the raw initData string Telegram gives the Mini App. */
+export const telegramMiniAppLoginSchema = z.object({ init_data: z.string().min(1).max(8192) });
+
 export const cutoffSchema = z.object({
   cutoff_day: z.union([z.literal('eom'), z.number().int().min(1).max(28)]),
 });

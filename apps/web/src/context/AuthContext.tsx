@@ -1,6 +1,33 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import { errorCode } from '../lib/errors';
+import { setTelegramMiniAppError, skipTelegramSignIn, telegramInitData } from '../lib/telegramMiniApp';
 import { AuthContext } from './auth-context';
+
+// One Mini App sign-in at a time (React may run the first check twice).
+let miniAppAttempt: Promise<User | null> | null = null;
+
+/** Inside Telegram, signs in the person whose Telegram account is linked. */
+function signInFromTelegram(): Promise<User | null> {
+  const initData = telegramInitData();
+  if (!initData) return Promise.resolve(null);
+  miniAppAttempt ??= api
+    .post<OtpVerifyResponse>('/auth/telegram/miniapp', { init_data: initData })
+    .then((res) => {
+      setTelegramMiniAppError(null);
+      return res.data.user;
+    })
+    .catch((err: unknown) => {
+      setTelegramMiniAppError(errorCode(err) ?? 'failed');
+      // Don't retry on every page; the login page explains what to do.
+      skipTelegramSignIn();
+      return null;
+    })
+    .finally(() => {
+      miniAppAttempt = null;
+    });
+  return miniAppAttempt;
+}
 import type { MeResponse, OtpVerifyResponse, TotpEnrollResponse, TotpVerifyResponse, User } from '@time-sheet/shared';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -14,7 +41,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   async function checkAuth() {
     try {
       const res = await api.get<MeResponse>('/auth/me');
-      setUser(res.data.authenticated ? res.data.user ?? null : null);
+      if (res.data.authenticated && res.data.user) setUser(res.data.user);
+      else setUser(await signInFromTelegram());
     } catch {
       setUser(null);
     } finally {
@@ -47,6 +75,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function logout() {
+    skipTelegramSignIn();
     await api.post('/auth/logout');
     setUser(null);
   }
