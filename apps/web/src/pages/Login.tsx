@@ -22,6 +22,7 @@ export default function Login() {
     staleTime: 5 * 60 * 1000,
   });
   const zaloResult = params.get('zalo');
+  const zaloReason = zaloResult === 'error' ? params.get('reason') : null;
   const zaloMessage =
     zaloResult === 'not_linked'
       ? tr(
@@ -87,7 +88,12 @@ export default function Login() {
         </div>
 
         {error && <div className="bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
-        {!error && zaloMessage && <div className="bg-amber-50 text-amber-800 p-3 rounded text-sm">{zaloMessage}</div>}
+        {!error && zaloMessage && (
+          <div className="bg-amber-50 text-amber-800 p-3 rounded text-sm">
+            {zaloMessage}
+            {zaloReason && <div className="mt-1 text-xs font-mono break-all">{tr('Lý do', 'Reason')}: {zaloReason}</div>}
+          </div>
+        )}
 
         {step === 'email' ? (
           <form onSubmit={sendCode} className="space-y-4">

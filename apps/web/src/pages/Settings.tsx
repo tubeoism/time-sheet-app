@@ -173,6 +173,8 @@ function ZaloCard() {
   });
 
   const result = params.get('zalo');
+  // Which step failed, with Zalo's own error code; shown so it can be reported.
+  const reason = result === 'error' ? params.get('reason') : null;
   const notice: { ok: boolean; text: string } | null =
     result === 'linked'
       ? { ok: true, text: tr('Đã liên kết Zalo. Lần sau anh/chị có thể đăng nhập bằng Zalo.', 'Zalo is linked. Next time you can sign in with Zalo.') }
@@ -190,6 +192,7 @@ function ZaloCard() {
     if (params.has('zalo')) {
       const next = new URLSearchParams(params);
       next.delete('zalo');
+      next.delete('reason');
       setParams(next, { replace: true });
     }
   }
@@ -232,7 +235,10 @@ function ZaloCard() {
           'Link Zalo for a quicker sign-in, next to the email code. Important actions still ask for an email code or the authenticator app.'
         )}
       </p>
-      {notice && <div className={`mb-4 p-3 rounded text-sm ${notice.ok ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-800'}`}>{notice.text}</div>}
+      {notice && <div className={`mb-4 p-3 rounded text-sm ${notice.ok ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-800'}`}>
+          {notice.text}
+          {reason && <div className="mt-1 text-xs font-mono break-all">{tr('Lý do', 'Reason')}: {reason}</div>}
+        </div>}
       {error && <div className="mb-4 bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
       {data.linked ? (
         <div className="space-y-3">

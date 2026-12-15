@@ -111,20 +111,40 @@ export interface ZaloProfile {
   name: string | null;
 }
 
-/** Exchanges the code and reads the profile. Throws on any Zalo error; the token is never returned. */
+/** A failed step with Zalo, with Zalo's own error code and name (never the token or secret). */
+export class ZaloError extends Error {
+  constructor(readonly step: 'token' | 'profile', readonly code: string, readonly zaloName: string) {
+    super(`zalo ${step} failed (${code}${zaloName ? `, ${zaloName}` : ''})`);
+  }
+
+  /** Short, URL-safe reason shown to the person, e.g. "token_-14019 Invalid code verifier". */
+  get reason(): string {
+    return `${this.step}_${this.code}${this.zaloName ? ` ${this.zaloName}` : ''}`;
+  }
+}
+
+function clean(v: unknown, max: number): string {
+  return v === undefined || v === null ? '' : String(v).replace(/[^A-Za-z0-9 _.-]/g, '').trim().slice(0, max);
+}
+
+/** Exchanges the code and reads the profile. Throws ZaloError on any Zalo error; the token is never returned. */
 export async function fetchZaloProfile(cfg: ZaloConfig, code: string, verifier: string): Promise<ZaloProfile> {
   const tokenRes = await fetch(ZALO_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', secret_key: cfg.secret },
     body: new URLSearchParams({ app_id: cfg.appId, code, grant_type: 'authorization_code', code_verifier: verifier }).toString(),
   });
-  const token = (await tokenRes.json().catch(() => null)) as { access_token?: string; error?: number | string } | null;
-  if (!tokenRes.ok || !token?.access_token) throw new Error(`zalo token exchange failed (${tokenRes.status}, ${token?.error ?? 'no token'})`);
+  const token = (await tokenRes.json().catch(() => null)) as
+    | { access_token?: string; error?: number | string; error_name?: string; error_description?: string; message?: string }
+    | null;
+  if (!tokenRes.ok || !token?.access_token) {
+    throw new ZaloError('token', clean(token?.error ?? `http${tokenRes.status}`, 12) || 'none', clean(token?.error_name ?? token?.error_description ?? token?.message, 60));
+  }
 
   const meRes = await fetch(ZALO_PROFILE_URL, { headers: { access_token: token.access_token } });
-  const me = (await meRes.json().catch(() => null)) as { id?: string | number; name?: string; error?: number } | null;
+  const me = (await meRes.json().catch(() => null)) as { id?: string | number; name?: string; error?: number; message?: string } | null;
   if (!meRes.ok || !me || (me.error !== undefined && me.error !== 0) || me.id === undefined || me.id === null || String(me.id) === '') {
-    throw new Error(`zalo profile failed (${meRes.status}, ${me?.error ?? 'no id'})`);
+    throw new ZaloError('profile', clean(me?.error ?? `http${meRes.status}`, 12) || 'none', clean(me?.message, 60));
   }
   const name = typeof me.name === 'string' && me.name.trim() ? me.name.trim().slice(0, 100) : null;
   return { id: String(me.id), name };

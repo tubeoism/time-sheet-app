@@ -4,10 +4,12 @@ import { api, both, cookieFor, reauthCookieFor, seedUser, testEnv } from './help
 // Fake Zalo: the authorization code "code-<zaloId>" belongs to Zalo user <zaloId>.
 let tokenCalls: { headers: Headers; body: URLSearchParams }[] = [];
 let zaloDown = false;
+let profileDown = false;
 
 beforeEach(() => {
   tokenCalls = [];
   zaloDown = false;
+  profileDown = false;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url === 'https://oauth.zaloapp.com/v4/access_token') {
@@ -17,6 +19,7 @@ beforeEach(() => {
       return Response.json({ access_token: `at-${body.get('code')}`, refresh_token: 'rt', expires_in: '3600' });
     }
     if (url.startsWith('https://graph.zalo.me/v2.0/me')) {
+      if (profileDown) return Response.json({ error: -501, message: 'Access token is invalid' });
       const token = new Headers(init?.headers).get('access_token') ?? '';
       const id = token.replace(/^at-code-/, '');
       return Response.json({ id, name: `Zalo ${id}`, error: 0, message: 'Success' });
@@ -116,12 +119,12 @@ describe('Zalo sign-in', () => {
     await linkZalo(userId, 'employee', 'z1');
     const { cookie } = await startLogin();
     const wrong = await callback('code=code-z1&state=forged', cookie);
-    expect(wrong.headers.get('Location')).toBe('https://ts.example.com/login?zalo=error');
+    expect(wrong.headers.get('Location')).toBe('https://ts.example.com/login?zalo=error&reason=state_mismatch');
     expect(sessionCookieFrom(wrong)).toBeNull();
 
     const { state } = await startLogin();
     const noCookie = await callback(`code=code-z1&state=${state}`);
-    expect(noCookie.headers.get('Location')).toBe('https://ts.example.com/login?zalo=error');
+    expect(noCookie.headers.get('Location')).toBe('https://ts.example.com/login?zalo=error&reason=no_flow_cookie');
     expect(sessionCookieFrom(noCookie)).toBeNull();
   });
 
@@ -132,7 +135,9 @@ describe('Zalo sign-in', () => {
     zaloDown = true;
     const again = await startLogin();
     const res = await callback(`code=code-x&state=${again.state}`, again.cookie);
-    expect(res.headers.get('Location')).toBe('https://ts.example.com/login?zalo=error');
+    // Zalo's own error code and name come back so the person can report them; never the secret.
+    expect(res.headers.get('Location')).toBe('https://ts.example.com/login?zalo=error&reason=token_-14002+Invalid+code');
+    expect(res.headers.get('Location')).not.toContain('test-only-zalo-secret');
   });
 });
 
@@ -170,8 +175,17 @@ describe('linking Zalo', () => {
     const state = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
     // The callback arrives in a browser signed in as someone else.
     const res = await callback(`code=code-zb&state=${state}`, both(await cookieFor(b), flowCookieFrom(start)));
-    expect(res.headers.get('Location')).toBe('https://ts.example.com/settings/security?zalo=error');
+    expect(res.headers.get('Location')).toBe('https://ts.example.com/settings/security?zalo=error&reason=other_account');
     expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM user_identities').first()).toEqual({ n: 0 });
+  });
+
+  it('says when the profile step fails', async () => {
+    const a = await seedUser();
+    profileDown = true;
+    const start = await api('/api/auth/zalo/link/start', { method: 'POST', cookie: both(await cookieFor(a), await reauthCookieFor(a)) });
+    const state = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    const res = await callback(`code=code-za&state=${state}`, both(await cookieFor(a), flowCookieFrom(start)));
+    expect(res.headers.get('Location')).toBe('https://ts.example.com/settings/security?zalo=error&reason=profile_-501+Access+token+is+invalid');
   });
 
   it('a login flow cookie cannot be used to link, nor a link flow to sign in', async () => {
