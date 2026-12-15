@@ -8,6 +8,8 @@ import { signJwt, verifyJwt } from './jwt';
 export const ZALO_AUTHORIZE_URL = 'https://oauth.zaloapp.com/v4/permission';
 export const ZALO_TOKEN_URL = 'https://oauth.zaloapp.com/v4/access_token';
 export const ZALO_PROFILE_URL = 'https://graph.zalo.me/v2.0/me?fields=id,name';
+/** Fallback when Zalo withholds the name (it limits personal data for calls from outside Vietnam). */
+export const ZALO_PROFILE_ID_URL = 'https://graph.zalo.me/v2.0/me?fields=id';
 
 const FLOW_COOKIE = 'zalo_oauth';
 const FLOW_COOKIE_PATH = '/api/auth/zalo';
@@ -113,11 +115,11 @@ export interface ZaloProfile {
 
 /** A failed step with Zalo, with Zalo's own error code and name (never the token or secret). */
 export class ZaloError extends Error {
-  constructor(readonly step: 'token' | 'profile', readonly code: string, readonly zaloName: string) {
+  constructor(readonly step: 'token' | 'profile' | 'profile_id', readonly code: string, readonly zaloName: string) {
     super(`zalo ${step} failed (${code}${zaloName ? `, ${zaloName}` : ''})`);
   }
 
-  /** Short, URL-safe reason shown to the person, e.g. "token_-14019 Invalid code verifier". */
+  /** Short, URL-safe reason shown to the person, e.g. "token_-14019 Invalid code verifier" or "profile_id_-501 ...". */
   get reason(): string {
     return `${this.step}_${this.code}${this.zaloName ? ` ${this.zaloName}` : ''}`;
   }
@@ -141,11 +143,30 @@ export async function fetchZaloProfile(cfg: ZaloConfig, code: string, verifier: 
     throw new ZaloError('token', clean(token?.error ?? `http${tokenRes.status}`, 12) || 'none', clean(token?.error_name ?? token?.error_description ?? token?.message, 60));
   }
 
-  const meRes = await fetch(ZALO_PROFILE_URL, { headers: { access_token: token.access_token } });
-  const me = (await meRes.json().catch(() => null)) as { id?: string | number; name?: string; error?: number; message?: string } | null;
-  if (!meRes.ok || !me || (me.error !== undefined && me.error !== 0) || me.id === undefined || me.id === null || String(me.id) === '') {
-    throw new ZaloError('profile', clean(me?.error ?? `http${meRes.status}`, 12) || 'none', clean(me?.message, 60));
+  // Zalo's own SDK signs every Graph call with appsecret_proof = HMAC-SHA256(access token, app secret), hex.
+  const headers = { access_token: token.access_token, appsecret_proof: await appSecretProof(token.access_token, cfg.secret) };
+  const full = await readMe(ZALO_PROFILE_URL, headers);
+  if (full.ok) return full.profile;
+  // Zalo may withhold the name but still give the id; ask for the id alone before giving up.
+  const idOnly = await readMe(ZALO_PROFILE_ID_URL, headers);
+  if (idOnly.ok) return { id: idOnly.profile.id, name: null };
+  throw new ZaloError('profile_id', idOnly.code, idOnly.message || full.message);
+}
+
+type MeResult = { ok: true; profile: ZaloProfile } | { ok: false; code: string; message: string };
+
+async function readMe(url: string, headers: Record<string, string>): Promise<MeResult> {
+  const res = await fetch(url, { headers });
+  const me = (await res.json().catch(() => null)) as { id?: string | number; name?: string; error?: number; message?: string } | null;
+  if (!res.ok || !me || (me.error !== undefined && me.error !== 0) || me.id === undefined || me.id === null || String(me.id) === '') {
+    return { ok: false, code: clean(me?.error ?? `http${res.status}`, 12) || 'none', message: clean(me?.message, 60) };
   }
   const name = typeof me.name === 'string' && me.name.trim() ? me.name.trim().slice(0, 100) : null;
-  return { id: String(me.id), name };
+  return { ok: true, profile: { id: String(me.id), name } };
+}
+
+export async function appSecretProof(accessToken: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(accessToken)));
+  return Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
 }
