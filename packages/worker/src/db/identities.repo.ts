@@ -42,3 +42,8 @@ export async function touchLogin(env: Env, id: number, displayName: string | nul
     .bind(nowIso(), displayName, id)
     .run();
 }
+
+/** Moves a link to a new provider id (Telegram links first keyed by the OIDC `sub`). */
+export async function rekey(env: Env, id: number, providerUserId: string): Promise<void> {
+  await env.DB.prepare('UPDATE user_identities SET provider_user_id = ? WHERE id = ?').bind(providerUserId, id).run();
+}

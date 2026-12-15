@@ -10,6 +10,7 @@ import FormField from '../components/ui/FormField';
 import LangToggle from '../components/LangToggle';
 import { getErrorMessage } from '../lib/errors';
 import { useLang } from '../lib/i18n';
+import { telegramMiniAppError } from '../lib/telegramMiniApp';
 
 // Everyone signs in with a 6-digit code sent to their work email, or with a
 // Zalo or Telegram account they linked from Security (when switched on).
@@ -22,8 +23,12 @@ export default function Login() {
     staleTime: 5 * 60 * 1000,
   });
   // Zalo or Telegram send the browser back with ?zalo=<result> or ?telegram=<result>.
-  const appName = params.has('telegram') ? 'Telegram' : 'Zalo';
-  const appResult = params.get('telegram') ?? params.get('zalo');
+  // Inside the Telegram Mini App, a refused automatic sign-in lands here too.
+  const miniAppCode = telegramMiniAppError();
+  const miniAppResult =
+    miniAppCode === 'telegram_not_linked' ? 'not_linked' : miniAppCode === 'telegram_off' ? 'off' : miniAppCode ? 'error' : null;
+  const appName = params.has('telegram') || miniAppResult ? 'Telegram' : 'Zalo';
+  const appResult = params.get('telegram') ?? params.get('zalo') ?? miniAppResult;
   const appReason = appResult === 'error' ? params.get('reason') : null;
   const appMessage =
     appResult === 'not_linked'

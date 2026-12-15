@@ -1,8 +1,10 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, both, cookieFor, reauthCookieFor, seedUser, testEnv, totpReauthCookieFor } from './helpers';
 import { resetJwksCache } from '../src/lib/telegram';
+import { setInitDataPublicKeyForTests } from '../src/lib/telegram-webapp';
 
-// Fake Telegram: the authorization code "code-<sub>" belongs to Telegram user <sub>.
+// Fake Telegram: the authorization code "code-<n>" belongs to Telegram user id <n>,
+// whose ID token carries the opaque subject "opaque-<n>" and the numeric claim id = <n>.
 const CLIENT_ID = '123456789';
 let goodKey: CryptoKeyPair;
 let otherKey: CryptoKeyPair;
@@ -18,7 +20,7 @@ const enc = (o: unknown) => b64url(new TextEncoder().encode(JSON.stringify(o)));
 async function idToken(sub: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = enc({ alg: 'RS256', kid: 'k1', typ: 'JWT' });
-  const payload = enc({ iss: 'https://oauth.telegram.org', aud: Number(CLIENT_ID), sub, iat: now, exp: now + 3600, id: 987654321, name: `Tele ${sub}`, preferred_username: `u${sub}`, ...claimOverrides });
+  const payload = enc({ iss: 'https://oauth.telegram.org', aud: Number(CLIENT_ID), sub: `opaque-${sub}`, iat: now, exp: now + 3600, id: Number(sub) || sub, name: `Tele ${sub}`, preferred_username: `u${sub}`, ...claimOverrides });
   const key = signWith === 'good' ? goodKey.privateKey : otherKey.privateKey;
   const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${header}.${payload}`)));
   return `${header}.${payload}.${b64url(sig)}`;
@@ -207,5 +209,92 @@ describe('Telegram sign-in', () => {
     expect(await (await api('/api/auth/providers')).json()).toMatchObject({ telegram: false });
     const log = await testEnv.DB.prepare(`SELECT before_json, after_json FROM audit_log WHERE action = 'telegram_sign_in_changed'`).first();
     expect(log).toEqual({ before_json: '{"enabled":true}', after_json: '{"enabled":false}' });
+  });
+
+  it('moves a link saved under the old subject to the numeric Telegram id', async () => {
+    const a = await seedUser();
+    await testEnv.DB.prepare(`INSERT INTO user_identities (user_id, provider, provider_user_id, display_name, linked_at) VALUES (?, 'telegram', 'opaque-777', 'Old', '2026-12-15T00:00:00Z')`).bind(a).run();
+    const start = await api('/api/auth/telegram/login', { redirect: 'manual' });
+    const state = new URL(start.headers.get('Location')!).searchParams.get('state')!;
+    const res = await callback(`code=code-777&state=${state}`, flowCookieFrom(start));
+    expect(res.headers.get('Location')).toBe('https://ts.example.com/');
+    expect(await testEnv.DB.prepare('SELECT user_id, provider_user_id FROM user_identities').first()).toEqual({ user_id: a, provider_user_id: '777' });
+  });
+});
+
+// Fake Telegram Mini App: init data signed with a test Ed25519 key in place of Telegram's.
+describe('Telegram Mini App sign-in', () => {
+  let edKey: CryptoKeyPair;
+  let edOther: CryptoKeyPair;
+  const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+  beforeAll(async () => {
+    edKey = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+    edOther = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+    setInitDataPublicKeyForTests(hex(await crypto.subtle.exportKey('raw', edKey.publicKey)));
+  });
+  afterAll(() => setInitDataPublicKeyForTests(null));
+
+  async function initData(opts: { userId?: number; authDate?: number; botId?: string; key?: CryptoKeyPair; extra?: Record<string, string> } = {}): Promise<string> {
+    const params = new URLSearchParams({
+      auth_date: String(opts.authDate ?? Math.floor(Date.now() / 1000)),
+      query_id: 'AAH',
+      user: JSON.stringify({ id: opts.userId ?? 555, first_name: 'Tele', last_name: 'Mini', username: 'tele' }),
+      ...opts.extra,
+    });
+    const lines = [...params.entries()].map(([k, v]) => `${k}=${v}`).sort();
+    const text = [`${opts.botId ?? CLIENT_ID}:WebAppData`, ...lines].join('\n');
+    const sig = await crypto.subtle.sign('Ed25519', (opts.key ?? edKey).privateKey, new TextEncoder().encode(text));
+    params.set('signature', b64url(new Uint8Array(sig)));
+    params.set('hash', 'not-checked-here');
+    return params.toString();
+  }
+  const miniLogin = (init_data: string) => api('/api/auth/telegram/miniapp', { method: 'POST', body: JSON.stringify({ init_data }) });
+
+  it('signs in a linked account from the Mini App', async () => {
+    const a = await seedUser();
+    await link(a, '555');
+    const res = await miniLogin(await initData());
+    expect(res.status).toBe(200);
+    expect(sessionCookieFrom(res)).toBeTruthy();
+    expect(((await res.json()) as { user: { id: number } }).user.id).toBe(a);
+    const log = await testEnv.DB.prepare(`SELECT after_json FROM audit_log WHERE action = 'login' ORDER BY id DESC`).first();
+    expect(log).toEqual({ after_json: '{"method":"telegram_miniapp"}' });
+    expect(await testEnv.DB.prepare('SELECT display_name, last_login_at IS NOT NULL AS seen FROM user_identities').first()).toEqual({ display_name: 'Tele Mini', seen: 1 });
+  });
+
+  it('refuses an account nobody linked, or one that is no longer active', async () => {
+    const res = await miniLogin(await initData({ userId: 999 }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'telegram_not_linked' });
+    const a = await seedUser({ status: 'inactive' });
+    await testEnv.DB.prepare(`INSERT INTO user_identities (user_id, provider, provider_user_id, display_name, linked_at) VALUES (?, 'telegram', '444', null, '2026-12-15T00:00:00Z')`).bind(a).run();
+    expect((await miniLogin(await initData({ userId: 444 }))).status).toBe(403);
+  });
+
+  it('refuses data not signed by Telegram, for another bot, edited, too old or from the future', async () => {
+    const a = await seedUser();
+    await link(a, '555');
+    const now = Math.floor(Date.now() / 1000);
+    const code = async (data: string) => {
+      const res = await miniLogin(data);
+      expect(res.status).toBe(401);
+      expect(sessionCookieFrom(res)).toBeNull();
+      return ((await res.json()) as { error: string }).error;
+    };
+    expect(await code(await initData({ key: edOther }))).toContain('bad_signature');
+    expect(await code(await initData({ botId: '111' }))).toContain('bad_signature');
+    const edited = (await initData()).replace('query_id=AAH', 'query_id=AAX');
+    expect(await code(edited)).toContain('bad_signature');
+    expect(await code(await initData({ authDate: now - 2 * 3600 }))).toContain('expired');
+    expect(await code(await initData({ authDate: now + 600 }))).toContain('not_yet_valid');
+    expect(await code('auth_date=1&user=%7B%7D')).toContain('no_signature');
+  });
+
+  it('is refused while Telegram sign-in is switched off', async () => {
+    await testEnv.DB.prepare(`DELETE FROM app_settings WHERE key = 'telegram_sign_in'`).run();
+    const res = await miniLogin(await initData());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'telegram_off' });
   });
 });
