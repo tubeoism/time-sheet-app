@@ -75,7 +75,7 @@ const actions = async (): Promise<string[]> =>
 
 describe('Zalo sign-in', () => {
   it('says Zalo is on when the app id and secret are set', async () => {
-    expect(await (await api('/api/auth/providers')).json()).toEqual({ zalo: true });
+    expect(await (await api('/api/auth/providers')).json()).toMatchObject({ zalo: true });
   });
 
   it('signs in a linked, active user and keeps no Zalo token', async () => {
@@ -292,7 +292,7 @@ describe('Zalo on or off for the company', () => {
     expect(off.status).toBe(200);
     expect(await off.json()).toMatchObject({ zalo_sign_in: { enabled: false, configured: true } });
 
-    expect(await (await api('/api/auth/providers')).json()).toEqual({ zalo: false });
+    expect(await (await api('/api/auth/providers')).json()).toMatchObject({ zalo: false });
     const login = await api('/api/auth/zalo/login', { redirect: 'manual' });
     expect(login.headers.get('Location')).toBe('https://ts.example.com/login?zalo=off');
     const start = await api('/api/auth/zalo/link/start', { method: 'POST', cookie: both(await cookieFor(a), await reauthCookieFor(a)) });
@@ -306,12 +306,12 @@ describe('Zalo on or off for the company', () => {
 
     const on = await setZalo(admin.cookie, true);
     expect(await on.json()).toMatchObject({ zalo_sign_in: { enabled: true } });
-    expect(await (await api('/api/auth/providers')).json()).toEqual({ zalo: true });
+    expect(await (await api('/api/auth/providers')).json()).toMatchObject({ zalo: true });
   });
 
   it('is off when never set', async () => {
     await testEnv.DB.prepare(`DELETE FROM app_settings WHERE key = 'zalo_sign_in'`).run();
-    expect(await (await api('/api/auth/providers')).json()).toEqual({ zalo: false });
+    expect(await (await api('/api/auth/providers')).json()).toMatchObject({ zalo: false });
   });
 
   it('only admin with the authenticator code can change it', async () => {

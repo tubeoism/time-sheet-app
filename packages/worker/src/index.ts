@@ -16,7 +16,9 @@ import { importRoutes } from './routes/import.routes';
 import { healthRoutes } from './routes/health.routes';
 import { settingsRoutes } from './routes/settings.routes';
 import { statsRoutes } from './routes/stats.routes';
-import { providersHandler, zaloAdminRoutes, zaloRoutes } from './routes/zalo.routes';
+import { zaloAdminRoutes, zaloRoutes } from './routes/zalo.routes';
+import { telegramAdminRoutes, telegramRoutes } from './routes/telegram.routes';
+import { providersHandler } from './routes/providers';
 import { closePreviousDay } from './jobs/close-day';
 import { sendApprovalReminders } from './jobs/reminders';
 
@@ -34,6 +36,7 @@ app.notFound(onNotFound);
 app.route('/api/health', healthRoutes);
 app.get('/api/auth/providers', providersHandler);
 app.route('/api/auth/zalo', zaloRoutes);
+app.route('/api/auth/telegram', telegramRoutes);
 app.route('/api/auth', authRoutes);
 app.route('/api/attendance', attendanceRoutes);
 app.route('/api/projects', projectsRoutes);
@@ -46,6 +49,7 @@ app.route('/api/admin', catalogRoutes);
 app.route('/api/admin', importRoutes);
 app.route('/api/admin', settingsRoutes);
 app.route('/api/admin', zaloAdminRoutes);
+app.route('/api/admin', telegramAdminRoutes);
 app.route('/api/stats', statsRoutes);
 
 export default {

@@ -20,9 +20,10 @@ Pages for the web app.
   Director, admin), public holidays, clients and projects.
 - **CSV import** for departments, clients, projects and staff, with a
   downloadable template and a preview before anything is written.
-- **Sign-in by one-time code** sent by email, or with a linked Zalo account
-  (optional). Sensitive actions ask for a fresh confirmation; changing company
-  settings needs the admin's authenticator app (TOTP).
+- **Sign-in by one-time code** sent by email, or with a linked Zalo or
+  Telegram account (optional, each with its own on/off switch). Sensitive
+  actions ask for a fresh confirmation; changing company settings needs the
+  admin's authenticator app (TOTP).
 - **Email reminders** for pending approvals, sent through Brevo.
 - **Audit trail** of approvals and administrative changes.
 

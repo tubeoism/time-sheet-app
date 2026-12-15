@@ -72,10 +72,20 @@ const VIEW = ['admin', 'hr', 'director'];
 
 staffRoutes.get('/users', requireRole(...VIEW), async (c) => {
   const users = await usersRepo.listAll(c.env);
-  const [leave, zalo] = await Promise.all([leaveOverview(c.env, users), identitiesRepo.listByProvider(c.env, 'zalo')]);
+  const [leave, zalo, telegram] = await Promise.all([
+    leaveOverview(c.env, users),
+    identitiesRepo.listByProvider(c.env, 'zalo'),
+    identitiesRepo.listByProvider(c.env, 'telegram'),
+  ]);
   return c.json(users.map((u) => {
     const z = zalo.get(u.id);
-    return { ...usersRepo.toStaffUser(u), zalo: z ? { display_name: z.display_name, linked_at: z.linked_at } : null, leave: leave.get(u.id) };
+    const t = telegram.get(u.id);
+    return {
+      ...usersRepo.toStaffUser(u),
+      zalo: z ? { display_name: z.display_name, linked_at: z.linked_at } : null,
+      telegram: t ? { display_name: t.display_name, linked_at: t.linked_at } : null,
+      leave: leave.get(u.id),
+    };
   }));
 });
 

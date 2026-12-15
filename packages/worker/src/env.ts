@@ -14,4 +14,8 @@ export interface Env {
   ZALO_APP_ID?: string;
   /** Zalo app secret key (secret). */
   ZALO_APP_SECRET?: string;
+  /** Telegram bot's Client ID from BotFather (Login Widget). Telegram sign-in needs both and APP_URL. */
+  TELEGRAM_CLIENT_ID?: string;
+  /** Telegram Client Secret from BotFather (secret). */
+  TELEGRAM_CLIENT_SECRET?: string;
 }

@@ -20,6 +20,8 @@ export default defineConfig(async () => {
             APP_URL: 'https://ts.example.com',
             ZALO_APP_ID: 'test-zalo-app',
             ZALO_APP_SECRET: 'test-only-zalo-secret',
+            TELEGRAM_CLIENT_ID: '123456789',
+            TELEGRAM_CLIENT_SECRET: 'test-only-telegram-secret',
           },
         },
       }),
