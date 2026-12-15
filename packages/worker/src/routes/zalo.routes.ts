@@ -6,7 +6,7 @@ import { requireAuth, requireReauth, requireRole } from '../middleware/auth';
 import { ApiError } from '../lib/errors';
 import { clientMeta } from '../lib/request-meta';
 import { createSession, getSession, setSessionCookie } from '../lib/session';
-import { clearFlowCookie, fetchZaloProfile, readFlow, sameState, startFlow, zaloConfig } from '../lib/zalo';
+import { ZaloError, clearFlowCookie, fetchZaloProfile, readFlow, sameState, startFlow, zaloConfig } from '../lib/zalo';
 import * as usersRepo from '../db/users.repo';
 import * as identitiesRepo from '../db/identities.repo';
 import * as auditRepo from '../db/audit.repo';
@@ -26,9 +26,14 @@ export const zaloRoutes = new Hono<AppEnv>();
 /** Public: lets the sign-in page show the Zalo button only when it works. */
 export const providersHandler = (c: Context<AppEnv>) => c.json<AuthProvidersResponse>({ zalo: zaloConfig(c.env) !== null });
 
-function redirectTo(c: Context<AppEnv>, page: string, result?: string): Response {
+/** `reason` says which step failed, so the person can report it; it never holds a token or secret. */
+function redirectTo(c: Context<AppEnv>, page: string, result?: string, reason?: string): Response {
   const base = zaloConfig(c.env)?.appUrl ?? c.env.APP_URL?.trim().replace(/\/+$/, '') ?? '';
-  const url = result ? `${base}${page}?zalo=${result}` : `${base}${page}`;
+  const query = new URLSearchParams();
+  if (result) query.set('zalo', result);
+  if (reason) query.set('reason', reason);
+  const qs = query.toString();
+  const url = qs ? `${base}${page}?${qs}` : `${base}${page}`;
   c.header('Cache-Control', 'no-store');
   return c.redirect(url, 302);
 }
@@ -84,20 +89,20 @@ zaloRoutes.get('/callback', async (c) => {
   const flow = await readFlow(c.req.raw, c.env.JWT_SECRET);
   c.header('Set-Cookie', clearFlowCookie(), { append: true });
   if (!cfg) return redirectTo(c, LOGIN_PAGE, 'off');
-  if (!flow) return redirectTo(c, LOGIN_PAGE, 'error');
+  if (!flow) return redirectTo(c, LOGIN_PAGE, 'error', 'no_flow_cookie');
 
   const page = flow.mode === 'link' ? SECURITY_PAGE : LOGIN_PAGE;
   const code = c.req.query('code');
   const state = c.req.query('state');
-  if (!code || !state) return redirectTo(c, page, c.req.query('error') ? 'cancelled' : 'error');
-  if (!sameState(state, flow.state)) return redirectTo(c, page, 'error');
+  if (!code || !state) return redirectTo(c, page, c.req.query('error') ? 'cancelled' : 'error', c.req.query('error') ? undefined : 'no_code');
+  if (!sameState(state, flow.state)) return redirectTo(c, page, 'error', 'state_mismatch');
 
   let profile;
   try {
     profile = await fetchZaloProfile(cfg, code, flow.verifier);
   } catch (err) {
     console.log(JSON.stringify({ level: 'warn', event: 'zalo_callback_failed', requestId: c.get('requestId'), message: err instanceof Error ? err.message : String(err) }));
-    return redirectTo(c, page, 'error');
+    return redirectTo(c, page, 'error', err instanceof ZaloError ? err.reason : 'zalo_unreachable');
   }
 
   const meta = clientMeta(c);
@@ -119,7 +124,7 @@ zaloRoutes.get('/callback', async (c) => {
   // Link: the browser must still hold the session of the person who started it.
   const session = await getSession(c.req.raw, c.env.JWT_SECRET);
   const user = session ? await usersRepo.findById(c.env, session.sub) : null;
-  if (!session || !user || user.status !== 'active' || session.sub !== flow.sub) return redirectTo(c, SECURITY_PAGE, 'error');
+  if (!session || !user || user.status !== 'active' || session.sub !== flow.sub) return redirectTo(c, SECURITY_PAGE, 'error', session ? 'other_account' : 'not_signed_in');
   if (existing) return redirectTo(c, SECURITY_PAGE, existing.user_id === user.id ? 'already' : 'taken');
   if (await identitiesRepo.findForUser(c.env, user.id, PROVIDER)) return redirectTo(c, SECURITY_PAGE, 'already');
 
