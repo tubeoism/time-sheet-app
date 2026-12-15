@@ -5,11 +5,15 @@ import { api, both, cookieFor, reauthCookieFor, seedUser, testEnv } from './help
 let tokenCalls: { headers: Headers; body: URLSearchParams }[] = [];
 let zaloDown = false;
 let profileDown = false;
+let nameWithheld = false;
+let meCalls: { url: string; headers: Headers }[] = [];
 
 beforeEach(() => {
   tokenCalls = [];
   zaloDown = false;
   profileDown = false;
+  nameWithheld = false;
+  meCalls = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url === 'https://oauth.zaloapp.com/v4/access_token') {
@@ -19,9 +23,13 @@ beforeEach(() => {
       return Response.json({ access_token: `at-${body.get('code')}`, refresh_token: 'rt', expires_in: '3600' });
     }
     if (url.startsWith('https://graph.zalo.me/v2.0/me')) {
-      if (profileDown) return Response.json({ error: -501, message: 'Access token is invalid' });
-      const token = new Headers(init?.headers).get('access_token') ?? '';
+      const headers = new Headers(init?.headers);
+      meCalls.push({ url, headers });
+      if (profileDown) return Response.json({ error: -501, message: 'Personal information is limited due to IP address not inside Vietnam' });
+      const token = headers.get('access_token') ?? '';
       const id = token.replace(/^at-code-/, '');
+      if (nameWithheld && url.includes('name')) return Response.json({ error: -501, message: 'Personal information is limited' });
+      if (nameWithheld) return Response.json({ id, error: 0, message: 'Success' });
       return Response.json({ id, name: `Zalo ${id}`, error: 0, message: 'Success' });
     }
     throw new Error(`unexpected fetch ${url}`);
@@ -185,7 +193,34 @@ describe('linking Zalo', () => {
     const start = await api('/api/auth/zalo/link/start', { method: 'POST', cookie: both(await cookieFor(a), await reauthCookieFor(a)) });
     const state = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
     const res = await callback(`code=code-za&state=${state}`, both(await cookieFor(a), flowCookieFrom(start)));
-    expect(res.headers.get('Location')).toBe('https://ts.example.com/settings/security?zalo=error&reason=profile_-501+Access+token+is+invalid');
+    expect(res.headers.get('Location')).toBe(
+      'https://ts.example.com/settings/security?zalo=error&reason=profile_id_-501+Personal+information+is+limited+due+to+IP+address+not+inside',
+    );
+    // Both the full profile and the id alone were asked for.
+    expect(meCalls.map((m) => m.url)).toEqual(['https://graph.zalo.me/v2.0/me?fields=id,name', 'https://graph.zalo.me/v2.0/me?fields=id']);
+  });
+
+  it('signs profile calls with appsecret_proof', async () => {
+    const a = await seedUser();
+    const start = await api('/api/auth/zalo/link/start', { method: 'POST', cookie: both(await cookieFor(a), await reauthCookieFor(a)) });
+    const state = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    await callback(`code=code-za&state=${state}`, both(await cookieFor(a), flowCookieFrom(start)));
+    // HMAC-SHA256("at-code-za", "test-only-zalo-secret"), hex.
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('test-only-zalo-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('at-code-za')));
+    const expected = Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
+    expect(meCalls[0].headers.get('appsecret_proof')).toBe(expected);
+    expect(expected).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('links with the id alone when Zalo withholds the name', async () => {
+    const a = await seedUser();
+    nameWithheld = true;
+    const start = await api('/api/auth/zalo/link/start', { method: 'POST', cookie: both(await cookieFor(a), await reauthCookieFor(a)) });
+    const state = new URL(((await start.json()) as { url: string }).url).searchParams.get('state')!;
+    const res = await callback(`code=code-za&state=${state}`, both(await cookieFor(a), flowCookieFrom(start)));
+    expect(res.headers.get('Location')).toBe('https://ts.example.com/settings/security?zalo=linked');
+    expect(await testEnv.DB.prepare('SELECT provider_user_id, display_name FROM user_identities').first()).toEqual({ provider_user_id: 'za', display_name: null });
   });
 
   it('a login flow cookie cannot be used to link, nor a link flow to sign in', async () => {
