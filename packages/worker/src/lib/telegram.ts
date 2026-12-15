@@ -65,6 +65,9 @@ export async function startFlow(env: Env, cfg: TelegramConfig, mode: TelegramMod
   url.searchParams.set('state', flow.state);
   url.searchParams.set('code_challenge', await codeChallenge(flow.verifier));
   url.searchParams.set('code_challenge_method', 'S256');
+  // Not in Telegram's written docs, but oauth.telegram.org/auth answers
+  // "origin required" without it. It must be one of the bot's Allowed URLs.
+  url.searchParams.set('origin', new URL(cfg.appUrl).origin);
   const cookie = serialize(FLOW_COOKIE, await signJwt(flow, env.JWT_SECRET), {
     httpOnly: true,
     secure: true,
