@@ -41,10 +41,20 @@ export interface ZaloLink {
 /** GET /auth/providers: which extra sign-in ways are switched on. */
 export interface AuthProvidersResponse {
   zalo: boolean;
+  telegram: boolean;
 }
 
 /** GET /auth/zalo/status */
 export interface ZaloStatusResponse {
   enabled: boolean;
   linked: ZaloLink | null;
+}
+
+/** A linked Telegram account (only Telegram's id for this bot and the name are kept). */
+export type TelegramLink = ZaloLink;
+
+/** GET /auth/telegram/status */
+export interface TelegramStatusResponse {
+  enabled: boolean;
+  linked: TelegramLink | null;
 }

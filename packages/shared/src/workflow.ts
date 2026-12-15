@@ -71,6 +71,8 @@ export interface StaffUser {
   totp_enabled: number;
   /** Linked Zalo account, if any (list view only). */
   zalo?: { display_name: string | null; linked_at: string } | null;
+  /** Linked Telegram account, if any (list view only). */
+  telegram?: { display_name: string | null; linked_at: string } | null;
   /** Annual leave days: approved and usable today, and held by pending requests. */
   leave?: { available: number; pending: number };
 }
@@ -164,6 +166,8 @@ export interface AppSettingsView {
   earliest_schedule_date: string;
   /** Zalo sign-in for this company: `configured` = the Zalo app keys are set on the server; `enabled` = admin turned it on. */
   zalo_sign_in: { enabled: boolean; configured: boolean };
+  /** Same for Telegram sign-in (bot keys set / admin switch). */
+  telegram_sign_in: { enabled: boolean; configured: boolean };
 }
 
 export interface StatsRow {

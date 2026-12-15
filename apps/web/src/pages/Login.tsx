@@ -12,7 +12,7 @@ import { getErrorMessage } from '../lib/errors';
 import { useLang } from '../lib/i18n';
 
 // Everyone signs in with a 6-digit code sent to their work email, or with a
-// Zalo account they linked from Security (when Zalo sign-in is set up).
+// Zalo or Telegram account they linked from Security (when switched on).
 export default function Login() {
   const { tr } = useLang();
   const [params] = useSearchParams();
@@ -21,20 +21,22 @@ export default function Login() {
     queryFn: async () => (await api.get<AuthProvidersResponse>('/auth/providers')).data,
     staleTime: 5 * 60 * 1000,
   });
-  const zaloResult = params.get('zalo');
-  const zaloReason = zaloResult === 'error' ? params.get('reason') : null;
-  const zaloMessage =
-    zaloResult === 'not_linked'
+  // Zalo or Telegram send the browser back with ?zalo=<result> or ?telegram=<result>.
+  const appName = params.has('telegram') ? 'Telegram' : 'Zalo';
+  const appResult = params.get('telegram') ?? params.get('zalo');
+  const appReason = appResult === 'error' ? params.get('reason') : null;
+  const appMessage =
+    appResult === 'not_linked'
       ? tr(
-          'Tài khoản Zalo này chưa liên kết với ai trong công ty. Anh/chị đăng nhập bằng mã email, rồi liên kết Zalo trong Bảo mật.',
-          'This Zalo account is not linked to anyone here. Sign in with an email code, then link Zalo in Security.'
+          `Tài khoản ${appName} này chưa liên kết với ai trong công ty. Anh/chị đăng nhập bằng mã email, rồi liên kết ${appName} trong Bảo mật.`,
+          `This ${appName} account is not linked to anyone here. Sign in with an email code, then link ${appName} in Security.`
         )
-      : zaloResult === 'cancelled'
-        ? tr('Đã huỷ đăng nhập bằng Zalo.', 'Zalo sign-in was cancelled.')
-        : zaloResult === 'off'
-          ? tr('Đăng nhập bằng Zalo chưa được bật.', 'Zalo sign-in is not switched on.')
-          : zaloResult
-            ? tr('Không đăng nhập được bằng Zalo. Anh/chị thử lại, hoặc dùng mã email.', 'Zalo sign-in did not work. Try again, or use an email code.')
+      : appResult === 'cancelled'
+        ? tr(`Đã huỷ đăng nhập bằng ${appName}.`, `${appName} sign-in was cancelled.`)
+        : appResult === 'off'
+          ? tr(`Đăng nhập bằng ${appName} chưa được bật.`, `${appName} sign-in is not switched on.`)
+          : appResult
+            ? tr(`Không đăng nhập được bằng ${appName}. Anh/chị thử lại, hoặc dùng mã email.`, `${appName} sign-in did not work. Try again, or use an email code.`)
             : '';
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
@@ -88,10 +90,10 @@ export default function Login() {
         </div>
 
         {error && <div className="bg-red-50 text-red-700 p-3 rounded text-sm">{error}</div>}
-        {!error && zaloMessage && (
+        {!error && appMessage && (
           <div className="bg-amber-50 text-amber-800 p-3 rounded text-sm">
-            {zaloMessage}
-            {zaloReason && <div className="mt-1 text-xs font-mono break-all">{tr('Lý do', 'Reason')}: {zaloReason}</div>}
+            {appMessage}
+            {appReason && <div className="mt-1 text-xs font-mono break-all">{tr('Lý do', 'Reason')}: {appReason}</div>}
           </div>
         )}
 
@@ -108,17 +110,27 @@ export default function Login() {
               required
             />
             <Button type="submit" className="w-full" isLoading={busy}>{tr('Gửi mã', 'Send code')}</Button>
-            {providers?.zalo && (
+            {(providers?.zalo || providers?.telegram) && (
               <>
                 <div className="flex items-center gap-3 text-xs text-gray-400">
                   <span className="h-px flex-1 bg-gray-200" />{tr('hoặc', 'or')}<span className="h-px flex-1 bg-gray-200" />
                 </div>
-                <a
-                  href={`${api.defaults.baseURL}/auth/zalo/login`}
-                  className="flex w-full items-center justify-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-                >
-                  {tr('Đăng nhập bằng Zalo', 'Sign in with Zalo')}
-                </a>
+                {providers.zalo && (
+                  <a
+                    href={`${api.defaults.baseURL}/auth/zalo/login`}
+                    className="flex w-full items-center justify-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    {tr('Đăng nhập bằng Zalo', 'Sign in with Zalo')}
+                  </a>
+                )}
+                {providers.telegram && (
+                  <a
+                    href={`${api.defaults.baseURL}/auth/telegram/login`}
+                    className="flex w-full items-center justify-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    {tr('Đăng nhập bằng Telegram', 'Sign in with Telegram')}
+                  </a>
+                )}
               </>
             )}
           </form>

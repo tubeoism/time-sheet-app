@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import type { AuthProvidersResponse, ZaloStatusResponse } from '@time-sheet/shared';
+import type { ZaloStatusResponse } from '@time-sheet/shared';
 import type { AppEnv } from '../types';
 import type { Env } from '../env';
 import { requireAuth, requireReauth, requireRole } from '../middleware/auth';
@@ -26,13 +26,12 @@ const SECURITY_PAGE = '/settings/security';
 export const zaloRoutes = new Hono<AppEnv>();
 
 /** Zalo is usable only when its app keys are set AND admin has turned it on for the company. */
-async function activeZalo(env: Env): Promise<ZaloConfig | null> {
+export async function activeZalo(env: Env): Promise<ZaloConfig | null> {
   const cfg = zaloConfig(env);
   return cfg && (await settingsRepo.getZaloSignIn(env)) ? cfg : null;
 }
 
-/** Public: lets the sign-in page show the Zalo button only when it works. */
-export const providersHandler = async (c: Context<AppEnv>) => c.json<AuthProvidersResponse>({ zalo: (await activeZalo(c.env)) !== null });
+
 
 /** `reason` says which step failed, so the person can report it; it never holds a token or secret. */
 function redirectTo(c: Context<AppEnv>, page: string, result?: string, reason?: string): Response {

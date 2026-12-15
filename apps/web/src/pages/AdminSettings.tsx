@@ -73,7 +73,8 @@ export default function AdminSettings() {
             <CutoffCard key={String(data.cutoff_day)} settings={data} canEdit={canEdit} />
             <ScheduleCard settings={data} canEdit={canEdit} />
             {data.shift && <ShiftCard key={JSON.stringify(data.shift)} shift={data.shift} canEdit={canEdit} />}
-            <ZaloSignInCard settings={data} canEdit={canEdit} />
+            <SignInAppSwitchCard settings={data} canEdit={canEdit} provider="zalo" name="Zalo" />
+            <SignInAppSwitchCard settings={data} canEdit={canEdit} provider="telegram" name="Telegram" />
           </>
         )}
       </div>
@@ -267,32 +268,34 @@ function ShiftCard({ shift, canEdit }: { shift: ShiftSettings; canEdit: boolean 
   );
 }
 
-function ZaloSignInCard({ settings, canEdit }: { settings: AppSettingsView; canEdit: boolean }) {
+// One on/off switch per sign-in app. Turning off hides the button and stops new
+// links; existing links are kept.
+function SignInAppSwitchCard({ settings, canEdit, provider, name }: { settings: AppSettingsView; canEdit: boolean; provider: 'zalo' | 'telegram'; name: string }) {
   const { tr } = useLang();
   const { save, busy, notes } = useSave();
-  const { enabled, configured } = settings.zalo_sign_in;
+  const { enabled, configured } = settings[`${provider}_sign_in`];
 
   function toggle() {
     const next = !enabled;
     void save(
-      () => api.put<AppSettingsView>('/admin/settings/zalo', { enabled: next }),
-      next ? tr('Đã bật đăng nhập bằng Zalo.', 'Zalo sign-in turned on.') : tr('Đã tắt đăng nhập bằng Zalo.', 'Zalo sign-in turned off.')
+      () => api.put<AppSettingsView>(`/admin/settings/${provider}`, { enabled: next }),
+      next ? tr(`Đã bật đăng nhập bằng ${name}.`, `${name} sign-in turned on.`) : tr(`Đã tắt đăng nhập bằng ${name}.`, `${name} sign-in turned off.`)
     );
   }
 
   return (
     <Card>
       <div className="space-y-3">
-        <h2 className="text-lg font-medium text-gray-900">{tr('Đăng nhập bằng Zalo', 'Sign in with Zalo')}</h2>
+        <h2 className="text-lg font-medium text-gray-900">{tr(`Đăng nhập bằng ${name}`, `Sign in with ${name}`)}</h2>
         <p className="text-sm text-gray-500">
           {tr(
-            'Khi tắt, nút Zalo biến khỏi trang đăng nhập và không ai liên kết thêm được. Các liên kết cũ vẫn được giữ.',
-            'When off, the Zalo button disappears from the sign-in page and nobody can link Zalo. Existing links are kept.'
+            `Khi tắt, nút ${name} biến khỏi trang đăng nhập và không ai liên kết thêm được. Các liên kết cũ vẫn được giữ.`,
+            `When off, the ${name} button disappears from the sign-in page and nobody can link ${name}. Existing links are kept.`
           )}
         </p>
         {!configured && (
           <p className="text-sm text-amber-800 bg-amber-50 p-3 rounded">
-            {tr('Máy chủ chưa có khóa ứng dụng Zalo, nên dù bật, Zalo vẫn chưa dùng được.', 'The server has no Zalo app keys yet, so Zalo will not work even when on.')}
+            {tr(`Máy chủ chưa có khóa ứng dụng ${name}, nên dù bật, ${name} vẫn chưa dùng được.`, `The server has no ${name} app keys yet, so ${name} will not work even when on.`)}
           </p>
         )}
         <div className="flex flex-wrap items-center gap-3">

@@ -64,12 +64,12 @@ export default function Staff() {
   const nameOf = (id: number | null) => users.find((u) => u.id === id)?.full_name ?? '';
   const refresh = (key: string) => qc.invalidateQueries({ queryKey: ['admin', key] });
 
-  function unlinkZalo(u: StaffUser) {
+  function unlinkApp(u: StaffUser, provider: 'zalo' | 'telegram', name: string) {
     const ok = window.confirm(tr(
-      `Gỡ liên kết Zalo của ${u.full_name}? Người này vẫn đăng nhập được bằng mã email.`,
-      `Unlink ${u.full_name}'s Zalo? They can still sign in with an email code.`
+      `Gỡ liên kết ${name} của ${u.full_name}? Người này vẫn đăng nhập được bằng mã email.`,
+      `Unlink ${u.full_name}'s ${name}? They can still sign in with an email code.`
     ));
-    if (ok) void run(() => api.post(`/admin/users/${u.id}/zalo/unlink`), 'users', tr('Không gỡ được liên kết Zalo.', 'Could not unlink Zalo.'));
+    if (ok) void run(() => api.post(`/admin/users/${u.id}/${provider}/unlink`), 'users', tr(`Không gỡ được liên kết ${name}.`, `Could not unlink ${name}.`));
   }
 
   async function run(task: () => Promise<unknown>, key: string, fallback: string): Promise<boolean> {
@@ -154,7 +154,7 @@ export default function Staff() {
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead className="text-left text-gray-500">
-              <tr><th className="py-2 pr-4">{tr('Họ tên', 'Name')}</th><th className="pr-4">Email</th><th className="pr-4">{tr('Vai trò', 'Role')}</th><th className="pr-4">{tr('Quản lý', 'Manager')}</th><th className="pr-4">{tr('Ngày vào làm', 'Hire date')}</th><th className="pr-4">Zalo</th><th className="pr-4 text-right" title={tr('Phép năm đã duyệt dùng được hôm nay', 'Approved annual leave usable today')}>{tr('Phép còn', 'Leave left')}</th>{showPending && <th className="pr-4 text-right" title={tr('Ngày phép năm trong các đơn chưa duyệt', 'Annual leave days in requests not yet approved')}>{tr('Chờ duyệt', 'Pending')}</th>}<th /></tr>
+              <tr><th className="py-2 pr-4">{tr('Họ tên', 'Name')}</th><th className="pr-4">Email</th><th className="pr-4">{tr('Vai trò', 'Role')}</th><th className="pr-4">{tr('Quản lý', 'Manager')}</th><th className="pr-4">{tr('Ngày vào làm', 'Hire date')}</th><th className="pr-4">Zalo, Telegram</th><th className="pr-4 text-right" title={tr('Phép năm đã duyệt dùng được hôm nay', 'Approved annual leave usable today')}>{tr('Phép còn', 'Leave left')}</th>{showPending && <th className="pr-4 text-right" title={tr('Ngày phép năm trong các đơn chưa duyệt', 'Annual leave days in requests not yet approved')}>{tr('Chờ duyệt', 'Pending')}</th>}<th /></tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {users.map((u) => (
@@ -165,9 +165,15 @@ export default function Staff() {
                   <td className="pr-4">{nameOf(u.manager_id)}</td>
                   <td className="pr-4">{fmtDate(u.hire_date)}</td>
                   <td className="pr-4 whitespace-nowrap">
-                    {u.zalo && <span title={u.zalo.display_name ?? undefined}><Badge>{tr('đã liên kết', 'linked')}</Badge></span>}
-                    {u.zalo && canEdit && (
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => unlinkZalo(u)}>{tr('Gỡ', 'Unlink')}</Button>
+                    {([['zalo', 'Zalo', u.zalo], ['telegram', 'Telegram', u.telegram]] as const).map(([provider, name, linked]) =>
+                      linked ? (
+                        <span key={provider} className="mr-2">
+                          <span title={linked.display_name ?? undefined}><Badge>{name}</Badge></span>
+                          {canEdit && (
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => unlinkApp(u, provider, name)}>{tr('Gỡ', 'Unlink')}</Button>
+                          )}
+                        </span>
+                      ) : null
                     )}
                   </td>
                   <td className="pr-4 text-right">{u.leave?.available ?? ''}</td>

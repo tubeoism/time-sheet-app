@@ -5,6 +5,8 @@ import { parseCutoff, type CutoffDay } from '../domain/schedule';
 export const CUTOFF_KEY = 'period_cutoff_day';
 /** 'on' turns Zalo sign-in on for this company; anything else (or no row) keeps it off. */
 export const ZALO_SIGN_IN_KEY = 'zalo_sign_in';
+/** Same for Telegram sign-in. */
+export const TELEGRAM_SIGN_IN_KEY = 'telegram_sign_in';
 
 export async function getSetting(env: Env, key: string): Promise<string | null> {
   const row = await env.DB.prepare('SELECT value FROM app_settings WHERE key = ?').bind(key).first<{ value: string }>();
@@ -20,6 +22,10 @@ export function setSettingStatement(env: Env, key: string, value: string, actorI
 
 export async function getZaloSignIn(env: Env): Promise<boolean> {
   return (await getSetting(env, ZALO_SIGN_IN_KEY)) === 'on';
+}
+
+export async function getTelegramSignIn(env: Env): Promise<boolean> {
+  return (await getSetting(env, TELEGRAM_SIGN_IN_KEY)) === 'on';
 }
 
 export async function getCutoff(env: Env): Promise<CutoffDay> {

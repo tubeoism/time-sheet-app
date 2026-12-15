@@ -25,7 +25,7 @@ node -v            # v22.x or newer
 npm -v             # 10.x or newer
 npm ci             # installs every workspace's dependencies locally
 npm run typecheck
-npm test -w worker # 238 tests
+npm test -w worker # 249 tests
 ```
 
 ## Local development

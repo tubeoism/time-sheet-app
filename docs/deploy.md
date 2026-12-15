@@ -119,6 +119,33 @@ Vietnam"). The Worker calls Zalo from Cloudflare's IPs, so on a stock Cloudflare
 deployment the profile step can fail; profile calls carry `appsecret_proof` and
 retry with the id alone, but a relay with a Vietnamese IP may still be needed.
 
+## 8. Telegram sign-in (optional)
+
+Works the same way as Zalo: staff link a Telegram account under **Bảo mật**
+(Security), then sign in with it next to the email code. It uses Telegram's
+"Log In With Telegram" (OpenID Connect code flow with PKCE); the Worker checks
+the ID token's signature against Telegram's published keys. Only Telegram's
+user id and display name are stored, in the same `user_identities` table, so
+no migration is needed. The phone number is not requested.
+
+1. In Telegram, open **@BotFather**, create a bot for the company (or pick an
+   existing one) and open its **Login Widget** settings. Add
+   `https://ts.fc.io.vn` to **Allowed URLs** and
+   `https://ts.fc.io.vn/api/auth/telegram/callback` as the redirect. BotFather
+   then shows a **Client ID** (the bot's numeric id) and a **Client Secret**.
+2. In the Cloudflare dashboard, Workers & Pages → `time-sheet-worker-production`
+   → Settings → Variables and Secrets, add `TELEGRAM_CLIENT_ID` and
+   `TELEGRAM_CLIENT_SECRET`, both of type **Secret**. Or from a terminal:
+   `npx wrangler secret put TELEGRAM_CLIENT_ID $W` and the same for
+   `TELEGRAM_CLIENT_SECRET`.
+3. As admin, open **Cài đặt công ty** (Company settings) → **Đăng nhập bằng
+   Telegram** and turn it on (it needs the authenticator code).
+
+Until both secrets are set and admin turns it on, the Telegram button stays
+hidden. Turning it off hides the button and stops new links; existing links
+stay in the table. Telegram does not limit calls by country, so this works from
+Cloudflare's IPs.
+
 ## Rollback
 
 The database starts empty, so nothing is lost by undoing a deploy:
