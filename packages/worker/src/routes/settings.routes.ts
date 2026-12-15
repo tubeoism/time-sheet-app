@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { cutoffSchema, shiftSettingsSchema, workScheduleSchema } from '@time-sheet/shared';
+import { cutoffSchema, shiftSettingsSchema, workScheduleSchema, zaloSignInSchema } from '@time-sheet/shared';
 import type { AppSettingsView, ShiftSettings, WorkScheduleView } from '@time-sheet/shared';
 import type { AppEnv } from '../types';
 import type { Env } from '../env';
@@ -11,8 +11,9 @@ import { addDays, nowIso, parseWorkDays, workDateOf } from '../lib/time';
 import * as auditRepo from '../db/audit.repo';
 import * as attendanceRepo from '../db/attendance.repo';
 import * as settingsRepo from '../db/settings.repo';
+import { zaloConfig } from '../lib/zalo';
 
-// Company settings: attendance cutoff day, work week, work hours. Admin,
+// Company settings: attendance cutoff day, work week, work hours, Zalo sign-in. Admin,
 // HR and Directors read them; only admin changes them, each change confirmed
 // with the authenticator app (requireTotpReauth) and written to the audit log.
 export const settingsRoutes = new Hono<AppEnv>();
@@ -44,11 +45,12 @@ async function earliestScheduleDate(env: Env): Promise<string> {
 }
 
 async function view(env: Env): Promise<AppSettingsView> {
-  const [cutoff, schedules, shift, earliest] = await Promise.all([
+  const [cutoff, schedules, shift, earliest, zaloOn] = await Promise.all([
     settingsRepo.getCutoff(env),
     settingsRepo.listSchedules(env),
     attendanceRepo.getActiveShift(env),
     earliestScheduleDate(env),
+    settingsRepo.getZaloSignIn(env),
   ]);
   return {
     cutoff_day: cutoff,
@@ -56,6 +58,7 @@ async function view(env: Env): Promise<AppSettingsView> {
     fallback_work_days: shift ? parseWorkDays(shift.work_days) : [1, 2, 3, 4, 5],
     shift: shiftView(shift),
     earliest_schedule_date: earliest,
+    zalo_sign_in: { enabled: zaloOn, configured: zaloConfig(env) !== null },
   };
 }
 
@@ -104,6 +107,18 @@ settingsRoutes.put('/settings/shift', requireRole('admin'), requireTotpReauth, a
       `UPDATE shifts SET start_time = ?, end_time = ?, break_start = ?, break_duration_minutes = ?, grace_period_minutes = ? WHERE id = ?`
     ).bind(body.start_time, body.end_time, body.break_start, body.break_minutes, body.grace_minutes, shift.id),
     audit(c, 'shift_changed', String(shift.id), shiftView(shift), body),
+  ]);
+  return c.json(await view(c.env));
+});
+
+// Zalo sign-in on or off for this company. Off hides the button and refuses new
+// sign-ins and links; linked accounts stay recorded so turning it back on needs no relinking.
+settingsRoutes.put('/settings/zalo', requireRole('admin'), requireTotpReauth, async (c) => {
+  const body = await parseJsonBody(c, zaloSignInSchema);
+  const before = await settingsRepo.getZaloSignIn(c.env);
+  await c.env.DB.batch([
+    settingsRepo.setSettingStatement(c.env, settingsRepo.ZALO_SIGN_IN_KEY, body.enabled ? 'on' : 'off', c.get('session').sub, nowIso()),
+    audit(c, 'zalo_sign_in_changed', settingsRepo.ZALO_SIGN_IN_KEY, { enabled: before }, { enabled: body.enabled }),
   ]);
   return c.json(await view(c.env));
 });

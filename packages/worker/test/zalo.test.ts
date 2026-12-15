@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, both, cookieFor, reauthCookieFor, seedUser, testEnv } from './helpers';
+import { api, both, cookieFor, reauthCookieFor, seedUser, testEnv, totpReauthCookieFor } from './helpers';
 
 // Fake Zalo: the authorization code "code-<zaloId>" belongs to Zalo user <zaloId>.
 let tokenCalls: { headers: Headers; body: URLSearchParams }[] = [];
@@ -8,7 +8,9 @@ let profileDown = false;
 let nameWithheld = false;
 let meCalls: { url: string; headers: Headers }[] = [];
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Zalo is off for a company until admin turns it on.
+  await testEnv.DB.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES ('zalo_sign_in', 'on', '2026-12-15T00:00:00Z')`).run();
   tokenCalls = [];
   zaloDown = false;
   profileDown = false;
@@ -269,5 +271,54 @@ describe('admin and HR unlinking', () => {
     const res = await api(`/api/admin/users/${emp}/zalo/unlink`, { method: 'POST', cookie: both(await cookieFor(mgr, 'manager'), await reauthCookieFor(mgr)) });
     expect(res.status).toBe(403);
     expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM user_identities').first()).toEqual({ n: 1 });
+  });
+});
+
+describe('Zalo on or off for the company', () => {
+  const totpAdmin = async () => {
+    const id = await seedUser({ role: 'admin' });
+    return { id, cookie: both(await cookieFor(id, 'admin'), await totpReauthCookieFor(id)) };
+  };
+  const setZalo = (cookie: string, enabled: unknown) =>
+    api('/api/admin/settings/zalo', { method: 'PUT', cookie, body: JSON.stringify({ enabled }), headers: { 'Content-Type': 'application/json' } });
+
+  it('turning it off hides the button and refuses sign-in and linking, but keeps links', async () => {
+    const a = await seedUser();
+    await testEnv.DB.prepare(
+      `INSERT INTO user_identities (user_id, provider, provider_user_id, display_name, linked_at) VALUES (?, 'zalo', 'za', 'Zalo za', '2026-12-15T00:00:00Z')`
+    ).bind(a).run();
+    const admin = await totpAdmin();
+    const off = await setZalo(admin.cookie, false);
+    expect(off.status).toBe(200);
+    expect(await off.json()).toMatchObject({ zalo_sign_in: { enabled: false, configured: true } });
+
+    expect(await (await api('/api/auth/providers')).json()).toEqual({ zalo: false });
+    const login = await api('/api/auth/zalo/login', { redirect: 'manual' });
+    expect(login.headers.get('Location')).toBe('https://ts.example.com/login?zalo=off');
+    const start = await api('/api/auth/zalo/link/start', { method: 'POST', cookie: both(await cookieFor(a), await reauthCookieFor(a)) });
+    expect(start.status).toBe(400);
+    const status = await (await api('/api/auth/zalo/status', { cookie: await cookieFor(a) })).json();
+    expect(status).toMatchObject({ enabled: false, linked: { display_name: 'Zalo za' } });
+    expect(await testEnv.DB.prepare('SELECT COUNT(*) AS n FROM user_identities').first()).toEqual({ n: 1 });
+
+    const log = await testEnv.DB.prepare(`SELECT actor_id, before_json, after_json FROM audit_log WHERE action = 'zalo_sign_in_changed'`).first();
+    expect(log).toMatchObject({ actor_id: admin.id, before_json: '{"enabled":true}', after_json: '{"enabled":false}' });
+
+    const on = await setZalo(admin.cookie, true);
+    expect(await on.json()).toMatchObject({ zalo_sign_in: { enabled: true } });
+    expect(await (await api('/api/auth/providers')).json()).toEqual({ zalo: true });
+  });
+
+  it('is off when never set', async () => {
+    await testEnv.DB.prepare(`DELETE FROM app_settings WHERE key = 'zalo_sign_in'`).run();
+    expect(await (await api('/api/auth/providers')).json()).toEqual({ zalo: false });
+  });
+
+  it('only admin with the authenticator code can change it', async () => {
+    const id = await seedUser({ role: 'admin' });
+    expect((await setZalo(both(await cookieFor(id, 'admin'), await reauthCookieFor(id)), false)).status).toBe(403);
+    const hr = await seedUser({ role: 'hr' });
+    expect((await setZalo(both(await cookieFor(hr, 'hr'), await totpReauthCookieFor(hr)), false)).status).toBe(403);
+    expect((await setZalo((await totpAdmin()).cookie, 'no')).status).toBe(400);
   });
 });

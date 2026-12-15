@@ -162,6 +162,8 @@ export interface AppSettingsView {
   shift: ShiftSettings | null;
   /** First date a new work week may start from: the day after the last closed day. */
   earliest_schedule_date: string;
+  /** Zalo sign-in for this company: `configured` = the Zalo app keys are set on the server; `enabled` = admin turned it on. */
+  zalo_sign_in: { enabled: boolean; configured: boolean };
 }
 
 export interface StatsRow {
