@@ -133,6 +133,8 @@ no migration is needed. The phone number is not requested.
    `https://ts.fc.io.vn` to **Allowed URLs** and
    `https://ts.fc.io.vn/api/auth/telegram/callback` as the redirect. BotFather
    then shows a **Client ID** (the bot's numeric id) and a **Client Secret**.
+   The site address must be listed exactly, with no trailing slash: the sign-in
+   request sends it as `origin`, and Telegram refuses an origin it does not know.
 2. In the Cloudflare dashboard, Workers & Pages → `time-sheet-worker-production`
    → Settings → Variables and Secrets, add `TELEGRAM_CLIENT_ID` and
    `TELEGRAM_CLIENT_SECRET`, both of type **Secret**. Or from a terminal:

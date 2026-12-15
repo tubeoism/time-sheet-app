@@ -100,6 +100,7 @@ describe('Telegram sign-in', () => {
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
     expect(url.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(url.searchParams.get('state')).toBeTruthy();
+    expect(url.searchParams.get('origin')).toBe('https://ts.example.com');
     const cookie = res.headers.getSetCookie().find((h) => h.startsWith('tg_oauth='))!;
     expect(cookie).toMatch(/HttpOnly/i);
     expect(cookie).toMatch(/Path=\/api\/auth\/telegram/);
