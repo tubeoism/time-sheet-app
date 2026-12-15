@@ -105,8 +105,19 @@ stored (table `user_identities`, migration 0007); Zalo's tokens are not.
    build's deploy does not remove them. Or from a terminal:
    `npx wrangler secret put ZALO_APP_ID $W` and the same for `ZALO_APP_SECRET`.
 
-Until both are set the Zalo button stays hidden and everything works by email code.
-To switch Zalo off again, delete the two secrets; existing links stay in the table.
+4. As admin, open **Cài đặt công ty** (Company settings) → **Đăng nhập bằng Zalo**
+   and turn it on (it needs the authenticator code). It is off for a company
+   until admin turns it on.
+
+Until the two secrets are set and admin turns it on, the Zalo button stays
+hidden and everything works by email code. To switch Zalo off again, turn it
+off on the same screen; existing links stay in the table.
+
+Zalo limits users' personal data to calls from IP addresses in Vietnam
+(error -501, "Personal information is limited due to IP address not inside
+Vietnam"). The Worker calls Zalo from Cloudflare's IPs, so on a stock Cloudflare
+deployment the profile step can fail; profile calls carry `appsecret_proof` and
+retry with the id alone, but a relay with a Vietnamese IP may still be needed.
 
 ## Rollback
 

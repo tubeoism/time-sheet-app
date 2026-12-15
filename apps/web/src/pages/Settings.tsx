@@ -247,6 +247,9 @@ function ZaloCard() {
             {data.linked.display_name && <> {tr('với', 'to')} <span className="font-medium">{data.linked.display_name}</span></>}
             {' '}{tr('từ', 'since')} {fmtDate(data.linked.linked_at.slice(0, 10))}.
           </p>
+          {!data.enabled && (
+            <p className="text-sm text-amber-800">{tr('Công ty đang tắt đăng nhập bằng Zalo.', 'Zalo sign-in is turned off for the company.')}</p>
+          )}
           <Button variant="secondary" onClick={unlink} isLoading={busy}>{tr('Gỡ liên kết Zalo', 'Unlink Zalo')}</Button>
         </div>
       ) : data.enabled ? (

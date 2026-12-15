@@ -151,6 +151,8 @@ export const balanceEntrySchema = z.object({
 const clockSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected HH:MM');
 export const dayKindSchema = z.enum(['full', 'half', 'off', 'alt']);
 
+export const zaloSignInSchema = z.object({ enabled: z.boolean() });
+
 export const cutoffSchema = z.object({
   cutoff_day: z.union([z.literal('eom'), z.number().int().min(1).max(28)]),
 });

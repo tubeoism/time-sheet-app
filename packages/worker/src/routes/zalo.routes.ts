@@ -2,11 +2,13 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AuthProvidersResponse, ZaloStatusResponse } from '@time-sheet/shared';
 import type { AppEnv } from '../types';
+import type { Env } from '../env';
 import { requireAuth, requireReauth, requireRole } from '../middleware/auth';
 import { ApiError } from '../lib/errors';
 import { clientMeta } from '../lib/request-meta';
 import { createSession, getSession, setSessionCookie } from '../lib/session';
-import { ZaloError, clearFlowCookie, fetchZaloProfile, readFlow, sameState, startFlow, zaloConfig } from '../lib/zalo';
+import { ZaloError, clearFlowCookie, fetchZaloProfile, readFlow, sameState, startFlow, zaloConfig, type ZaloConfig } from '../lib/zalo';
+import * as settingsRepo from '../db/settings.repo';
 import * as usersRepo from '../db/users.repo';
 import * as identitiesRepo from '../db/identities.repo';
 import * as auditRepo from '../db/audit.repo';
@@ -23,8 +25,14 @@ const SECURITY_PAGE = '/settings/security';
  */
 export const zaloRoutes = new Hono<AppEnv>();
 
+/** Zalo is usable only when its app keys are set AND admin has turned it on for the company. */
+async function activeZalo(env: Env): Promise<ZaloConfig | null> {
+  const cfg = zaloConfig(env);
+  return cfg && (await settingsRepo.getZaloSignIn(env)) ? cfg : null;
+}
+
 /** Public: lets the sign-in page show the Zalo button only when it works. */
-export const providersHandler = (c: Context<AppEnv>) => c.json<AuthProvidersResponse>({ zalo: zaloConfig(c.env) !== null });
+export const providersHandler = async (c: Context<AppEnv>) => c.json<AuthProvidersResponse>({ zalo: (await activeZalo(c.env)) !== null });
 
 /** `reason` says which step failed, so the person can report it; it never holds a token or secret. */
 function redirectTo(c: Context<AppEnv>, page: string, result?: string, reason?: string): Response {
@@ -40,7 +48,7 @@ function redirectTo(c: Context<AppEnv>, page: string, result?: string, reason?: 
 
 // Step 1 of sign-in: the Login page links here; we send the browser to Zalo.
 zaloRoutes.get('/login', async (c) => {
-  const cfg = zaloConfig(c.env);
+  const cfg = await activeZalo(c.env);
   if (!cfg) return redirectTo(c, LOGIN_PAGE, 'off');
   const { url, cookie } = await startFlow(c.env, cfg, 'login');
   c.header('Set-Cookie', cookie, { append: true });
@@ -51,14 +59,14 @@ zaloRoutes.get('/login', async (c) => {
 zaloRoutes.get('/status', requireAuth, async (c) => {
   const link = await identitiesRepo.findForUser(c.env, c.get('session').sub, PROVIDER);
   return c.json<ZaloStatusResponse>({
-    enabled: zaloConfig(c.env) !== null,
+    enabled: (await activeZalo(c.env)) !== null,
     linked: link ? { display_name: link.display_name, linked_at: link.linked_at } : null,
   });
 });
 
 // Linking adds a way into the account, so it needs a fresh code first.
 zaloRoutes.post('/link/start', requireAuth, requireReauth, async (c) => {
-  const cfg = zaloConfig(c.env);
+  const cfg = await activeZalo(c.env);
   if (!cfg) throw new ApiError(400, 'zalo_off', 'Zalo sign-in is not set up');
   const sub = c.get('session').sub;
   if (await identitiesRepo.findForUser(c.env, sub, PROVIDER)) throw new ApiError(409, 'zalo_already_linked', 'A Zalo account is already linked; unlink it first');
@@ -85,7 +93,7 @@ zaloRoutes.delete('/link', requireAuth, async (c) => {
 
 // Step 2: Zalo sends the browser back here with a one-time code.
 zaloRoutes.get('/callback', async (c) => {
-  const cfg = zaloConfig(c.env);
+  const cfg = await activeZalo(c.env);
   const flow = await readFlow(c.req.raw, c.env.JWT_SECRET);
   c.header('Set-Cookie', clearFlowCookie(), { append: true });
   if (!cfg) return redirectTo(c, LOGIN_PAGE, 'off');
